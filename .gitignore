@@ -1,0 +1,14 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Local virtual environments
+.venv/
+
+# Release build artifacts (uploaded to GitHub Releases instead of committed)
+*.zip
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini

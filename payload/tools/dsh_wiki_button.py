@@ -1,0 +1,1548 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Lexi — LLM Wiki 对话与文件整理按钮（DSH 桌面端的图形化触发器）。
+
+双击快捷方式打开一个窗口：
+- 点击“开始整理新增对话”：调用本地 dsh_sync 归档新的已完成 DSH 对话，再让 headless
+  模式按 AGENTS.md 整理 wiki；
+- 把文件拖入虚线框并点击“提交并编译”：安全复制到 sources/，再自动整理新增来源；
+- 每次整理后做一次结果校验并显示汇报。
+
+界面使用 CustomTkinter，采用平面暗色、白色主按钮和大圆角；拖放使用 tkinterdnd2。
+不打开 DSH 桌面对话窗口，也不需要另外配置 DeepSeek API Key。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import math
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import traceback
+from bisect import bisect_left
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import customtkinter as ctk
+from PIL import Image, ImageDraw
+
+try:
+    import tkinterdnd2
+    from tkinterdnd2 import TkinterDnD
+
+    DND_AVAILABLE = True
+    DND_FILES = tkinterdnd2.DND_FILES
+    DND_COPY = tkinterdnd2.COPY
+    DND_REFUSE = tkinterdnd2.REFUSE_DROP
+except Exception:  # pragma: no cover - 缺少拖放库时仍可点击选择文件
+    tkinterdnd2 = None
+    TkinterDnD = None
+    DND_AVAILABLE = False
+    DND_FILES = "DND_Files"
+    DND_COPY = "copy"
+    DND_REFUSE = "refuse_drop"
+
+from tkinter import filedialog
+
+try:
+    from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
+except Exception:  # pragma: no cover - 只影响窗口居中，不影响功能
+    ScalingTracker = None
+
+APP_DIR = Path(__file__).resolve().parent
+VAULT = APP_DIR.parent
+SOURCES_DIR = VAULT / "sources"
+DSH_PROMPT_FILE = VAULT / "prompts" / "整理DSH对话.md"
+FILE_PROMPT_FILE = VAULT / "prompts" / "整理提交文件.md"
+LEXI_CONFIG_FILE = VAULT / ".llmwiki" / "lexi_config.json"
+LOG_DIR = VAULT / ".llmwiki" / "logs"
+LAST_RUN_FILE = VAULT / ".llmwiki" / "lexi_last_run.json"
+ASSET_DIR = APP_DIR / "assets" / "lexi"
+ASSET_ICON_ICO = ASSET_DIR / "lexi-icon.ico"
+
+_local_app_data = os.environ.get("LOCALAPPDATA")
+LOCAL_APP_DIR = (
+    Path(_local_app_data) / "Lexi"
+    if _local_app_data
+    else Path.home() / ".local" / "share" / "Lexi"
+)
+LOCAL_ICON_ICO = LOCAL_APP_DIR / "lexi.ico"
+
+FONT_UI = "Microsoft YaHei UI"
+FONT_EN = "Segoe UI"
+
+# 平面暗色配色；主强调色为白色，参考 Apple 的留白、圆角与单色层次。
+BG = "#111113"
+SURFACE = "#1c1c1e"
+SURFACE_HOVER = "#2c2c2e"
+BORDER = "#2c2c2e"
+TEXT = "#f5f5f7"
+MUTED = "#98989d"
+WHITE = "#ffffff"
+WHITE_HOVER = "#e3e3e8"
+DISABLED_TEXT = "#6e6e73"
+TRACK = "#2c2c2e"
+ERROR = "#ff453a"
+DROP_FILL = "#151517"
+DROP_BORDER = "#6b6b70"
+DROP_BORDER_ACTIVE = "#f5f5f7"
+
+WINDOW_WIDTH = 520
+WINDOW_HEIGHT = 720
+OUTER_PAD_X = 30
+DROP_ZONE_WIDTH = WINDOW_WIDTH - 2 * OUTER_PAD_X
+DROP_ZONE_HEIGHT = 132
+
+ctk.set_appearance_mode("dark")
+
+sys.path.insert(0, str(APP_DIR))
+sys.dont_write_bytecode = True
+
+import dsh_sync  # noqa: E402
+import dsh_compat  # noqa: E402
+import llmwiki  # noqa: E402
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+# ---------------------------------------------------------------------------
+# DSH headless 调用
+# ---------------------------------------------------------------------------
+
+
+def find_dsh_paths() -> tuple[Path, Path]:
+    """定位安装目录中的 Electron 可执行文件和 headless CLI 脚本。"""
+    candidates: list[Path] = []
+
+    env_cli = os.environ.get("DSH_CLI")
+    if env_cli:
+        candidates.append(Path(env_cli))
+
+    which = shutil.which("dsh.cmd") or shutil.which("dsh")
+    if which:
+        candidates.append(Path(which))
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(
+            Path(local_app_data)
+            / "Programs"
+            / "DeepSeek Harness"
+            / "resources"
+            / "runtime"
+            / "cli"
+            / "bin"
+            / "dsh.cmd"
+        )
+
+    for cmd_path in candidates:
+        if not cmd_path.is_file():
+            continue
+        try:
+            resources = cmd_path.resolve().parents[3]
+        except IndexError:
+            continue
+        exe = resources.parent / "DeepSeek Harness.exe"
+        cli_js = (
+            resources
+            / "app.asar"
+            / "dsh"
+            / "node_modules"
+            / "@deepseek-ai"
+            / "dsh-desktop-host"
+            / "lib"
+            / "cli.js"
+        )
+        # cli_js 位于 app.asar 内，普通 Python 的 is_file() 看不到虚拟文件系统；
+        # 只需确认 Electron 可执行文件和 app.asar 存在，实际路径由 Electron 读取。
+        if exe.is_file() and (resources / "app.asar").is_file():
+            return exe, cli_js
+
+    raise RuntimeError(
+        "找不到 DeepSeek Harness 的 headless CLI。请确认 DSH 桌面端已安装，"
+        "或设置环境变量 DSH_CLI 指向 dsh.cmd。"
+    )
+
+
+def lexi_dsh_profile() -> str:
+    """读取 Lexi 使用的 DSH headless profile；旧库默认仍用 headless。"""
+    try:
+        data = json.loads(LEXI_CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "headless"
+    value = data.get("dsh_profile") if isinstance(data, dict) else None
+    if isinstance(value, str):
+        value = value.strip()
+        if value and all(ch.isalnum() or ch in "-_." for ch in value):
+            return value
+    return "headless"
+
+
+def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str, str]:
+    exe, cli_js = find_dsh_paths()
+
+    env = os.environ.copy()
+    env["ELECTRON_RUN_AS_NODE"] = "1"
+    env["DSH_HOME"] = str(dsh_sync.default_dsh_home())
+    env["PYTHONUTF8"] = "1"
+    for key in ("DSH_SESSION_ID", "DSH_WEB_URL", "DSH_SHELL", "DSH_PROFILE", "DSH_PROFILE_DIR"):
+        env.pop(key, None)
+
+    # 让 headless agent 的 shell 能找到运行本程序的 Python 解释器。
+    python_dir = str(Path(sys.executable).resolve().parent)
+    env["PATH"] = python_dir + os.pathsep + env.get("PATH", "")
+
+    profile = lexi_dsh_profile()
+    command = [str(exe), "--expose-internals", str(cli_js), "--profile", profile]
+
+    # DSH 0.2.1-alpha.2 起，随附 headless 默认不用存储凭据。按当前实际组合
+    # 检测是否需要通过官方 --patch overlay 恢复，不依赖 DSH 版本号，也不改 profile。
+    try:
+        dump = subprocess.run(
+            [*command, "--dump-config"],
+            cwd=str(VAULT),
+            env=env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=90,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        if notes is not None:
+            notes.append(f"DSH 兼容层：读取当前组合失败（{exc}），按 profile 原配置继续。")
+    else:
+        if dump.returncode == 0:
+            overlay = dsh_compat.auth_overlay_text(dump.stdout)
+            if overlay:
+                overlay_path = dsh_compat.write_overlay(VAULT, overlay)
+                command.extend(["--patch", str(overlay_path)])
+                if notes is not None:
+                    ids = "、".join(dsh_compat.disabled_auth_ids(dump.stdout))
+                    notes.append(
+                        "DSH 兼容层：当前 headless 默认禁用已保存凭据，"
+                        f"已自动通过 overlay 恢复 {ids}。"
+                    )
+        elif notes is not None:
+            detail = (dump.stderr or dump.stdout or "").strip()
+            detail = detail.splitlines()[-1] if detail else f"退出码 {dump.returncode}"
+            notes.append(f"DSH 兼容层：读取当前组合失败（{detail}），按 profile 原配置继续。")
+
+    completed = subprocess.run(
+        [*command, "-"],
+        input=prompt,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        cwd=str(VAULT),
+        env=env,
+        timeout=3600,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+# ---------------------------------------------------------------------------
+# 状态与校验
+# ---------------------------------------------------------------------------
+
+
+def pending_source_counts() -> tuple[int, int]:
+    _state, _current, new, modified, _missing, _unchanged = llmwiki.compute_changes(False)
+    return len(new), len(modified)
+
+
+def lint_snapshot() -> tuple[int, str]:
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = llmwiki.lint_vault()
+    return int(code), buffer.getvalue()
+
+
+def baseline_text() -> str:
+    try:
+        state = dsh_sync.load_state(VAULT)
+        since = dsh_sync.as_datetime(state.get("since")).strftime("%Y-%m-%d %H:%M:%S")
+        return f"起始 {since} · 仅收录此后完成的对话"
+    except Exception:
+        return "尚未初始化：请运行 python tools/dsh_sync.py init"
+
+
+def write_log(text: str) -> Path | None:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dsh_sync.local_now().strftime("%Y%m%d-%H%M%S")
+        path = LOG_DIR / f"button-{stamp}.log"
+        path.write_text(text, encoding="utf-8")
+        return path
+    except OSError:
+        return None
+
+
+def read_last_run() -> dict[str, object] | None:
+    """读取上一次界面整理的结果；文件不存在或损坏时返回 None。"""
+    try:
+        data = json.loads(LAST_RUN_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_last_run(success: bool, status: str, report: str, timestamp: str) -> None:
+    try:
+        LAST_RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "version": 1,
+            "timestamp": timestamp,
+            "success": bool(success),
+            "status": status,
+            "report": report,
+        }
+        LAST_RUN_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def format_stamp(value: object) -> str:
+    try:
+        return dsh_sync.as_datetime(value).strftime("%m-%d %H:%M")
+    except Exception:
+        return str(value or "")
+
+
+def install_icon_copy() -> None:
+    """把图标部署到 Windows 资源管理器可稳定读取的本地应用目录。"""
+    try:
+        if not ASSET_ICON_ICO.is_file():
+            return
+        if LOCAL_ICON_ICO.is_file() and LOCAL_ICON_ICO.read_bytes() == ASSET_ICON_ICO.read_bytes():
+            return
+        LOCAL_APP_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ASSET_ICON_ICO, LOCAL_ICON_ICO)
+    except OSError:
+        pass
+
+
+def current_icon_path() -> Path:
+    return LOCAL_ICON_ICO if LOCAL_ICON_ICO.is_file() else ASSET_ICON_ICO
+
+
+def enable_window_rounding(window: object) -> None:
+    """让 Windows 11 的原生窗口外框跟随大圆角。失败时静默忽略。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())  # type: ignore[attr-defined]
+        if not hwnd:
+            hwnd = window.winfo_id()  # type: ignore[attr-defined]
+        preference = ctypes.c_int(2)  # DWMWCP_ROUND
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 33, ctypes.byref(preference), ctypes.sizeof(preference)
+        )
+    except Exception:
+        pass
+
+
+def center_window(window: ctk.CTk | ctk.CTkToplevel, width: int, height: int) -> None:
+    """按逻辑尺寸设置窗口，并按物理屏幕尺寸居中（高 DPI 下位置不随 CTk 缩放）。"""
+    try:
+        if ScalingTracker is not None:
+            scale = ScalingTracker.get_window_dpi_scaling(window)
+        else:
+            scale = 1.0
+        import ctypes
+
+        screen_w = ctypes.windll.user32.GetSystemMetrics(0)
+        screen_h = ctypes.windll.user32.GetSystemMetrics(1)
+        physical_w = round(width * scale)
+        physical_h = round(height * scale)
+        x = max(0, (screen_w - physical_w) // 2)
+        y = max(0, (screen_h - physical_h) // 2)
+        window.geometry(f"{width}x{height}+{x}+{y}")
+    except Exception:
+        window.geometry(f"{width}x{height}")
+
+
+@dataclass
+class CopyResult:
+    copied: list[tuple[Path, Path]] = field(default_factory=list)
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+    failed: list[tuple[Path, str]] = field(default_factory=list)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _destination_for_source(destination: Path, source: Path) -> tuple[Path | None, Path | None]:
+    """返回 (待写入路径, 相同内容的已有文件)。二者恰有一个为 None。"""
+    source_hash: str | None = None
+    for index in range(1, 10000):
+        name = (
+            source.name
+            if index == 1
+            else f"{source.stem} ({index}){source.suffix}"
+        )
+        candidate = destination / name
+        if not candidate.exists():
+            return candidate, None
+        if not candidate.is_file():
+            continue
+        try:
+            if candidate.stat().st_size != source.stat().st_size:
+                continue
+            if source_hash is None:
+                source_hash = file_sha256(source)
+            if source_hash == file_sha256(candidate):
+                return None, candidate
+        except OSError:
+            continue
+    raise OSError("同名文件过多，无法生成唯一文件名")
+
+
+def copy_files_to_sources(
+    paths: list[Path] | tuple[Path, ...],
+    dest_dir: Path = SOURCES_DIR,
+) -> CopyResult:
+    """把文件复制到 sources，绝不覆盖已有来源。
+
+    - 同名且内容相同：跳过；
+    - 同名但内容不同：使用 ``name (2).ext`` 这样的新文件名；
+    - 文件夹、不存在或复制失败：记录失败，不抛出到界面线程；
+    - 已经在 sources 目录里的文件：跳过。
+    """
+    result = CopyResult()
+    destination = Path(dest_dir)
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        destination_resolved = destination.resolve()
+    except OSError as exc:
+        for raw in paths:
+            result.failed.append((Path(raw), f"sources 目录不可用：{exc}"))
+        return result
+
+    for raw in paths:
+        source = Path(raw).expanduser()
+        try:
+            if not source.is_file():
+                result.failed.append((source, "不是可读取的文件"))
+                continue
+            source_resolved = source.resolve()
+            if source_resolved.is_relative_to(destination_resolved):
+                result.skipped.append((source, "文件已在 sources 内"))
+                continue
+
+            target, duplicate = _destination_for_source(destination, source)
+            if target is None:
+                result.skipped.append(
+                    (source, f"相同内容已存在于 {duplicate.name if duplicate else 'sources'}")
+                )
+                continue
+
+            shutil.copy2(source, target)
+            result.copied.append((source, target))
+        except OSError as exc:
+            result.failed.append((source, str(exc)))
+    return result
+
+
+def dashed_rounded_border_image(
+    width: float,
+    height: float,
+    color: str,
+    fill: str | None = None,
+    radius: float = 22.0,
+    thickness: float = 1.5,
+    dash: float = 6.0,
+    gap: float = 5.0,
+    scale: int = 3,
+) -> Image.Image:
+    """生成高分辨率虚线圆角边框，供 CTkImage 在当前 DPI 下平滑缩放。"""
+    image_w = int(round(width * scale))
+    image_h = int(round(height * scale))
+    image = Image.new("RGBA", (image_w, image_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    stroke = thickness * scale
+    if fill:
+        draw.rounded_rectangle(
+            [0, 0, image_w - 1, image_h - 1],
+            radius=radius * scale,
+            fill=fill,
+        )
+
+    margin = stroke / 2
+    x0, y0 = margin, margin
+    x1, y1 = image_w - margin, image_h - margin
+    path_radius = max(1.0, radius * scale - margin)
+    points: list[tuple[float, float]] = []
+
+    def add_line(xa: float, ya: float, xb: float, yb: float) -> None:
+        steps = max(1, int(abs(xb - xa) + abs(yb - ya)))
+        for i in range(steps + 1):
+            f = i / steps
+            points.append((xa + (xb - xa) * f, ya + (yb - ya) * f))
+
+    def add_arc(cx: float, cy: float, rad: float, a0: float, a1: float) -> None:
+        steps = max(2, int(abs(math.radians(a1 - a0)) * rad / 2))
+        for i in range(steps + 1):
+            angle = math.radians(a0 + (a1 - a0) * i / steps)
+            points.append((cx + rad * math.cos(angle), cy + rad * math.sin(angle)))
+
+    add_line(x0 + path_radius, y0, x1 - path_radius, y0)
+    add_arc(x1 - path_radius, y0 + path_radius, path_radius, -90, 0)
+    add_line(x1, y0 + path_radius, x1, y1 - path_radius)
+    add_arc(x1 - path_radius, y1 - path_radius, path_radius, 0, 90)
+    add_line(x1 - path_radius, y1, x0 + path_radius, y1)
+    add_arc(x0 + path_radius, y1 - path_radius, path_radius, 90, 180)
+    add_line(x0, y1 - path_radius, x0, y0 + path_radius)
+    add_arc(x0 + path_radius, y0 + path_radius, path_radius, 180, 270)
+
+    cumulative = [0.0]
+    for i in range(1, len(points)):
+        dx = points[i][0] - points[i - 1][0]
+        dy = points[i][1] - points[i - 1][1]
+        cumulative.append(cumulative[-1] + math.hypot(dx, dy))
+    total = cumulative[-1]
+
+    def point_at(distance: float) -> tuple[float, float]:
+        if distance <= 0:
+            return points[0]
+        if distance >= total:
+            return points[-1]
+        index = bisect_left(cumulative, distance)
+        if index == 0:
+            return points[0]
+        x_a, y_a = points[index - 1]
+        x_b, y_b = points[index]
+        distance_a, distance_b = cumulative[index - 1], cumulative[index]
+        ratio = 0.0 if distance_b == distance_a else (distance - distance_a) / (distance_b - distance_a)
+        return (x_a + (x_b - x_a) * ratio, y_a + (y_b - y_a) * ratio)
+
+    on, off = dash * scale, gap * scale
+    start = 0.0
+    line_width = max(1, int(round(stroke)))
+    while start < total:
+        end = min(total, start + on)
+        segment = [point_at(start)]
+        for i in range(1, len(points) - 1):
+            if start < cumulative[i] < end:
+                segment.append(points[i])
+        segment.append(point_at(end))
+        draw.line(segment, fill=color, width=line_width, joint="curve")
+        cap_radius = stroke / 2
+        for px, py in (segment[0], segment[-1]):
+            draw.ellipse(
+                [px - cap_radius, py - cap_radius, px + cap_radius, py + cap_radius],
+                fill=color,
+            )
+        start += on + off
+    return image
+
+
+# ---------------------------------------------------------------------------
+# 图形界面
+# ---------------------------------------------------------------------------
+
+
+class LexiApp:
+    def __init__(self, root: ctk.CTk):
+        install_icon_copy()
+        self.root = root
+        self.root.withdraw()
+        self.root.title("Lexi")
+        self.root.configure(fg_color=BG)
+        self.root.resizable(False, False)
+        icon = current_icon_path()
+        if icon.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon))
+            except Exception:
+                pass
+        self.busy = False
+        self._job_kind: str | None = None
+        self.dropped_files: list[Path] = []
+        self.dnd_available = False
+        if DND_AVAILABLE and TkinterDnD is not None:
+            try:
+                TkinterDnD.require(self.root)
+                self.dnd_available = True
+            except Exception:
+                self.dnd_available = False
+        self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
+        self.last_report = ""
+        self.last_success: bool | None = None
+        self.last_timestamp = ""
+        self.details_window: ctk.CTkToplevel | None = None
+        self.details_text: ctk.CTkTextbox | None = None
+
+        self._build_ui()
+        self._update_drop_ui()
+        self._load_last_run()
+        self._update_info()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.after(100, self._poll_messages)
+        self.root.after(120, self._finish_setup)
+
+    # ---- 窗口与布局 -----------------------------------------------------
+
+    def _finish_setup(self) -> None:
+        try:
+            center_window(self.root, WINDOW_WIDTH, WINDOW_HEIGHT)
+            self.root.deiconify()
+            self.root.update_idletasks()
+            enable_window_rounding(self.root)
+            self._focus()
+        except Exception:
+            pass
+
+    def _focus(self) -> None:
+        try:
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+
+    def _build_ui(self) -> None:
+        outer = ctk.CTkFrame(self.root, fg_color=BG, corner_radius=0)
+        outer.pack(fill="both", expand=True, padx=30, pady=26)
+
+        title_font = ctk.CTkFont(family=FONT_EN, size=30, weight="bold")
+        desc_font = ctk.CTkFont(family=FONT_UI, size=13)
+        meta_font = ctk.CTkFont(family=FONT_UI, size=11)
+        button_font = ctk.CTkFont(family=FONT_UI, size=14, weight="bold")
+        card_title_font = ctk.CTkFont(family=FONT_UI, size=13, weight="bold")
+        card_body_font = ctk.CTkFont(family=FONT_UI, size=12)
+        link_font = ctk.CTkFont(family=FONT_UI, size=11)
+
+        ctk.CTkLabel(
+            outer,
+            text="Lexi",
+            font=title_font,
+            text_color=TEXT,
+            anchor="w",
+            height=44,
+        ).pack(fill="x")
+
+        ctk.CTkLabel(
+            outer,
+            text="把 DSH 对话与本地文件编译进 Obsidian 知识库",
+            font=desc_font,
+            text_color=TEXT,
+            anchor="w",
+        ).pack(fill="x", pady=(12, 0))
+
+        self.info_label = ctk.CTkLabel(
+            outer,
+            text="",
+            font=meta_font,
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=450,
+            height=22,
+        )
+        self.info_label.pack(fill="x", pady=(6, 0))
+
+        self.button = ctk.CTkButton(
+            outer,
+            text="开始整理新增对话",
+            font=button_font,
+            fg_color=WHITE,
+            hover_color=WHITE_HOVER,
+            text_color="#111113",
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=28,
+            height=56,
+            border_width=0,
+            command=self._start,
+        )
+        self.button.pack(fill="x", pady=(22, 0))
+
+        ctk.CTkFrame(outer, fg_color=BORDER, height=1, corner_radius=0).pack(
+            fill="x", pady=(20, 0)
+        )
+
+        drop_normal_image = dashed_rounded_border_image(
+            DROP_ZONE_WIDTH,
+            DROP_ZONE_HEIGHT,
+            DROP_BORDER,
+            fill=DROP_FILL,
+        )
+        drop_active_image = dashed_rounded_border_image(
+            DROP_ZONE_WIDTH,
+            DROP_ZONE_HEIGHT,
+            DROP_BORDER_ACTIVE,
+            fill=DROP_FILL,
+        )
+        self.drop_border_normal = ctk.CTkImage(
+            light_image=drop_normal_image,
+            dark_image=drop_normal_image,
+            size=(DROP_ZONE_WIDTH, DROP_ZONE_HEIGHT),
+        )
+        self.drop_border_active = ctk.CTkImage(
+            light_image=drop_active_image,
+            dark_image=drop_active_image,
+            size=(DROP_ZONE_WIDTH, DROP_ZONE_HEIGHT),
+        )
+
+        self.drop_zone = ctk.CTkFrame(
+            outer,
+            fg_color=BG,
+            height=DROP_ZONE_HEIGHT,
+            corner_radius=0,
+        )
+        self.drop_zone.pack(fill="x", pady=(16, 0))
+        self.drop_zone.pack_propagate(False)
+        self.drop_border_label = ctk.CTkLabel(
+            self.drop_zone,
+            image=self.drop_border_normal,
+            text="",
+            fg_color=BG,
+        )
+        self.drop_border_label.pack(fill="both", expand=True)
+
+        drop_title_font = ctk.CTkFont(family=FONT_UI, size=14, weight="bold")
+        drop_subtitle_font = ctk.CTkFont(family=FONT_UI, size=11)
+        self.drop_title = ctk.CTkLabel(
+            self.drop_zone,
+            text="拖入文件到 sources",
+            font=drop_title_font,
+            fg_color=DROP_FILL,
+            text_color=TEXT,
+            anchor="center",
+            justify="center",
+            wraplength=380,
+        )
+        self.drop_title.place(relx=0.5, rely=0.42, anchor="center")
+        self.drop_subtitle = ctk.CTkLabel(
+            self.drop_zone,
+            text="或点击选择文件",
+            font=drop_subtitle_font,
+            fg_color=DROP_FILL,
+            text_color=MUTED,
+            anchor="center",
+            justify="center",
+            wraplength=380,
+        )
+        self.drop_subtitle.place(relx=0.5, rely=0.61, anchor="center")
+        self.drop_clear = ctk.CTkButton(
+            self.drop_zone,
+            text="清除",
+            width=46,
+            height=26,
+            corner_radius=13,
+            fg_color=DROP_FILL,
+            hover_color=SURFACE_HOVER,
+            text_color=MUTED,
+            font=ctk.CTkFont(family=FONT_UI, size=10),
+            border_width=0,
+            command=self._clear_drop,
+        )
+
+        self.file_button = ctk.CTkButton(
+            outer,
+            text="提交并编译",
+            font=button_font,
+            fg_color=SURFACE_HOVER,
+            hover_color=SURFACE_HOVER,
+            text_color=DISABLED_TEXT,
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=28,
+            height=56,
+            border_width=0,
+            state="disabled",
+            command=self._start_files,
+        )
+        self.file_button.pack(fill="x", pady=(14, 0))
+
+        self.progress_holder = ctk.CTkFrame(
+            outer,
+            fg_color=BG,
+            height=4,
+            corner_radius=0,
+        )
+        self.progress_holder.pack(fill="x", pady=(14, 0))
+        self.progress_bar = ctk.CTkProgressBar(
+            self.progress_holder,
+            height=4,
+            corner_radius=2,
+            fg_color=TRACK,
+            progress_color=WHITE,
+            mode="indeterminate",
+        )
+
+        self.status_label = ctk.CTkLabel(
+            outer,
+            text="就绪。",
+            font=meta_font,
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=450,
+            height=22,
+        )
+        self.status_label.pack(fill="x", pady=(10, 0))
+
+        self.card = ctk.CTkFrame(
+            outer,
+            fg_color=SURFACE,
+            corner_radius=22,
+            border_width=1,
+            border_color=BORDER,
+        )
+        self.card.pack(fill="x", pady=(20, 0))
+        card_inner = ctk.CTkFrame(self.card, fg_color=SURFACE, corner_radius=0)
+        card_inner.pack(fill="x", padx=18, pady=16)
+
+        card_head = ctk.CTkFrame(card_inner, fg_color=SURFACE, corner_radius=0)
+        card_head.pack(fill="x")
+        ctk.CTkLabel(
+            card_head,
+            text="上次整理",
+            font=card_title_font,
+            text_color=TEXT,
+            anchor="w",
+        ).pack(side="left")
+        self.last_time_label = ctk.CTkLabel(
+            card_head,
+            text="尚无记录",
+            font=meta_font,
+            text_color=MUTED,
+            anchor="e",
+        )
+        self.last_time_label.pack(side="right")
+
+        self.last_status_label = ctk.CTkLabel(
+            card_inner,
+            text="",
+            font=card_body_font,
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+            height=24,
+        )
+        self.last_status_label.pack(fill="x", pady=(10, 0))
+
+        self.details_button = ctk.CTkButton(
+            card_inner,
+            text="查看详情 ›",
+            font=link_font,
+            fg_color="transparent",
+            hover_color=SURFACE_HOVER,
+            text_color=TEXT,
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=15,
+            height=30,
+            width=88,
+            border_width=0,
+            state="disabled",
+            command=self._show_details,
+        )
+        self.details_button.pack(anchor="e", pady=(6, 0))
+
+        footer = ctk.CTkFrame(outer, fg_color="transparent", corner_radius=0)
+        footer.pack(fill="x", pady=(18, 0))
+        ctk.CTkLabel(
+            footer,
+            text="对话与文件 → Obsidian · 本地运行",
+            font=ctk.CTkFont(family=FONT_UI, size=10),
+            text_color=MUTED,
+            anchor="w",
+        ).pack(side="left")
+
+        self._bind_drop_zone()
+
+    # ---- 状态与结果 -----------------------------------------------------
+
+    def _update_info(self) -> None:
+        self.info_label.configure(text=baseline_text())
+
+    def _load_last_run(self) -> None:
+        self._apply_last_run(read_last_run())
+
+    def _apply_last_run(self, data: dict[str, object] | None) -> None:
+        if not data:
+            self.last_report = ""
+            self.last_success = None
+            self.last_timestamp = ""
+            self.last_time_label.configure(text="尚无记录")
+            self.last_status_label.configure(
+                text="点击上方按钮，开始第一次整理。", text_color=MUTED
+            )
+            self._set_details_enabled(False)
+            self._refresh_details()
+            return
+
+        self.last_report = str(data.get("report") or "")
+        self.last_success = bool(data.get("success"))
+        self.last_timestamp = str(data.get("timestamp") or "")
+        stamp = format_stamp(self.last_timestamp)
+        self.last_time_label.configure(text=stamp or "尚无记录")
+        self.last_status_label.configure(
+            text=str(data.get("status") or "上次整理已记录。"),
+            text_color=TEXT if self.last_success else ERROR,
+        )
+        self._set_details_enabled(bool(self.last_report))
+        self._refresh_details()
+
+    def _set_details_enabled(self, enabled: bool) -> None:
+        self.details_button.configure(state="normal" if enabled else "disabled")
+
+    def _record_last_run(self, success: bool, status: str, report: str) -> None:
+        timestamp = dsh_sync.local_now().isoformat(timespec="seconds")
+        write_last_run(success, status, report, timestamp)
+        self._apply_last_run(
+            {
+                "success": success,
+                "status": status,
+                "report": report,
+                "timestamp": timestamp,
+            }
+        )
+
+    # ---- 文件拖放区 -----------------------------------------------------
+
+    def _bind_drop_zone(self) -> None:
+        click_targets = [
+            self.drop_zone,
+            self.drop_border_label,
+            self.drop_title,
+            self.drop_subtitle,
+        ]
+        for widget in click_targets:
+            try:
+                widget.bind("<Button-1>", self._on_drop_zone_click)
+                widget.configure(cursor="hand2")
+            except Exception:
+                pass
+        if not self.dnd_available:
+            return
+        for widget in click_targets + [self.drop_clear]:
+            try:
+                widget.drop_target_register(DND_FILES)
+                widget.dnd_bind("<<Drop>>", self._on_drop)
+            except Exception:
+                pass
+
+    def _on_drop(self, event: object):
+        if self.busy:
+            return DND_REFUSE
+        raw = getattr(event, "data", "")
+        if isinstance(raw, (list, tuple)):
+            paths = list(raw)
+        else:
+            try:
+                paths = self.root.tk.splitlist(str(raw))
+            except Exception:
+                paths = str(raw).split()
+        self._add_files(paths)
+        return DND_COPY
+
+    def _on_drop_zone_click(self, _event: object = None) -> None:
+        self._choose_files()
+
+    def _choose_files(self) -> None:
+        if self.busy:
+            return
+        try:
+            chosen = filedialog.askopenfilenames(
+                parent=self.root,
+                title="选择要提交的来源文件",
+                filetypes=[("所有文件", "*.*")],
+            )
+        except Exception:
+            return
+        if chosen:
+            self._add_files(chosen)
+
+    def _add_files(self, raw_paths: object) -> None:
+        if self.busy:
+            return
+        if isinstance(raw_paths, (str, Path)):
+            raw_paths = [raw_paths]
+        existing = set(self.dropped_files)
+        added = 0
+        ignored = 0
+        for raw in raw_paths or []:  # type: ignore[union-attr]
+            try:
+                path = Path(str(raw)).expanduser()
+                if not path.is_file():
+                    ignored += 1
+                    continue
+                path = path.resolve()
+            except OSError:
+                ignored += 1
+                continue
+            if path not in existing:
+                self.dropped_files.append(path)
+                existing.add(path)
+                added += 1
+        if added:
+            self._update_drop_ui()
+            if ignored:
+                self.status_label.configure(
+                    text=f"已添加 {added} 个文件；已忽略 {ignored} 个非文件项目。",
+                    text_color=MUTED,
+                )
+            else:
+                self.status_label.configure(
+                    text=f"已选择 {len(self.dropped_files)} 个文件，等待提交。",
+                    text_color=MUTED,
+                )
+        elif ignored:
+            self.status_label.configure(
+                text="只支持提交文件，文件夹会被忽略。",
+                text_color=MUTED,
+            )
+
+    def _clear_drop(self) -> None:
+        if self.busy or not self.dropped_files:
+            return
+        self.dropped_files.clear()
+        self._update_drop_ui()
+        self.status_label.configure(text="就绪。", text_color=MUTED)
+
+    def _update_drop_ui(self) -> None:
+        if self.dropped_files:
+            count = len(self.dropped_files)
+            names = "、".join(path.name for path in self.dropped_files[:2])
+            if count > 2:
+                names += " 等"
+            self.drop_title.configure(text=f"已选择 {count} 个文件")
+            self.drop_subtitle.configure(text=names)
+            self.drop_border_label.configure(image=self.drop_border_active)
+            self.drop_clear.place(relx=1.0, x=-12, y=10, anchor="ne")
+        else:
+            self.drop_title.configure(text="拖入文件到 sources")
+            self.drop_subtitle.configure(
+                text="或点击选择文件" if self.dnd_available else "点击选择文件"
+            )
+            self.drop_border_label.configure(image=self.drop_border_normal)
+            self.drop_clear.place_forget()
+        self._refresh_buttons()
+
+    def _refresh_buttons(self) -> None:
+        if self.busy:
+            self.button.configure(
+                state="disabled",
+                text="正在整理…" if self._job_kind == "conversation" else "开始整理新增对话",
+            )
+            self.file_button.configure(
+                state="disabled",
+                text="正在整理…" if self._job_kind == "files" else "提交并编译",
+                fg_color=SURFACE_HOVER,
+                hover_color=SURFACE_HOVER,
+                text_color=DISABLED_TEXT,
+                text_color_disabled=DISABLED_TEXT,
+            )
+            return
+
+        self.button.configure(state="normal", text="开始整理新增对话")
+        if self.dropped_files:
+            self.file_button.configure(
+                state="normal",
+                text="提交并编译",
+                fg_color=WHITE,
+                hover_color=WHITE_HOVER,
+                text_color="#111113",
+                text_color_disabled=DISABLED_TEXT,
+            )
+        else:
+            self.file_button.configure(
+                state="disabled",
+                text="提交并编译",
+                fg_color=SURFACE_HOVER,
+                hover_color=SURFACE_HOVER,
+                text_color=DISABLED_TEXT,
+                text_color_disabled=DISABLED_TEXT,
+            )
+
+    def _start_files(self) -> None:
+        if self.busy or not self.dropped_files:
+            return
+        selected = list(self.dropped_files)
+        self._set_busy(True, "files")
+        self.status_label.configure(text="正在复制文件到 sources…", text_color=MUTED)
+        threading.Thread(target=self._worker_files, args=(selected,), daemon=True).start()
+
+    # ---- 按钮交互 -------------------------------------------------------
+
+    def _set_busy(self, busy: bool, job_kind: str | None = None) -> None:
+        self.busy = busy
+        self._job_kind = job_kind if busy else None
+        if busy:
+            self.progress_bar.pack(fill="x")
+            self.progress_bar.start()
+        else:
+            self.progress_bar.stop()
+            self.progress_bar.set(0)
+            self.progress_bar.pack_forget()
+        self._refresh_buttons()
+
+    def _start(self) -> None:
+        if self.busy:
+            return
+        self._set_busy(True, "conversation")
+        self.status_label.configure(
+            text="正在检查并归档新增对话…", text_color=MUTED
+        )
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    # ---- 整理流程 -------------------------------------------------------
+
+    def _emit_done(self, success: bool, status: str, report: str, clear_drop: bool = False) -> None:
+        self.messages.put(
+            (
+                "done",
+                {
+                    "success": bool(success),
+                    "status": status,
+                    "report": report,
+                    "clear_drop": bool(clear_drop),
+                },
+            )
+        )
+
+    def _run_headless_and_verify(
+        self,
+        prompt_file: Path,
+        preflight: list[str],
+        running_status: str,
+        log_header: str = "DSH 最终汇报",
+    ) -> tuple[bool, str, str]:
+        self.messages.put(("status", running_status))
+        if not prompt_file.is_file():
+            raise RuntimeError(f"找不到提示词文件：{prompt_file}")
+        prompt = prompt_file.read_text(encoding="utf-8")
+        compat_start = len(preflight)
+        returncode, stdout, stderr = run_headless(prompt, preflight)
+        compat_notes = preflight[compat_start:]
+
+        if returncode != 0:
+            detail = (stderr or "").strip()
+            if len(detail) > 2500:
+                detail = detail[-2500:]
+            report = (
+                "整理失败。\n\n"
+                f"退出码：{returncode}\n\n"
+                "--- 错误信息 ---\n"
+                f"{detail or '（没有错误输出）'}\n"
+            )
+            hint = dsh_compat.explain_headless_error(stderr or stdout)
+            if hint:
+                report += f"\n--- 诊断 ---\n{hint}\n"
+            if compat_notes:
+                report += "\n--- DSH 兼容层 ---\n" + "\n".join(compat_notes) + "\n"
+            log_path = write_log(
+                "\n".join(preflight)
+                + f"\n=== headless 失败（{returncode}） ===\n{detail}\n"
+            )
+            if log_path:
+                report += f"\n日志：{log_path}"
+            return False, "整理失败，请查看详情。", report
+
+        post_lint, post_lint_text = lint_snapshot()
+        post_new, post_modified = pending_source_counts()
+        verified_ok = post_lint == 0 and post_new == 0 and post_modified == 0
+
+        report_parts = []
+        if compat_notes:
+            report_parts.extend([*compat_notes, ""])
+        report_parts.append(stdout.strip() or "（没有返回文字汇报）")
+        report_parts.append("\n--- 按钮校验 ---")
+        if post_lint == 0:
+            report_parts.append("lint：通过。")
+        else:
+            trimmed = post_lint_text.strip()
+            if len(trimmed) > 2500:
+                trimmed = trimmed[:2500] + "\n…"
+            report_parts.append("lint：仍有错误。\n" + trimmed)
+        if post_new or post_modified:
+            report_parts.append(
+                f"仍有未处理来源：新增 {post_new} 个，变更 {post_modified} 个。"
+            )
+        else:
+            report_parts.append("所有来源已处理并标记。")
+
+        report = "\n".join(report_parts)
+        log_text = (
+            "\n".join(preflight)
+            + f"\n=== {log_header} ===\n"
+            + (stdout or "")
+            + "\n\n=== 按钮校验 ===\n"
+            + ("lint 通过\n" if post_lint == 0 else post_lint_text + "\n")
+            + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
+        )
+        log_path = write_log(log_text)
+        if log_path:
+            report += f"\n\n日志：{log_path}"
+
+        if verified_ok:
+            status = "整理完成，已通过校验。"
+        elif post_lint != 0:
+            status = "整理已返回，但 lint 仍有错误，需要处理。"
+        else:
+            status = "整理已返回，但仍有来源未处理并标记。"
+        return verified_ok, status, report
+
+    def _worker(self) -> None:
+        try:
+            export_result = dsh_sync.export_new(VAULT)
+            new_count, modified_count = pending_source_counts()
+            needs_sources = bool(export_result.files) or new_count > 0 or modified_count > 0
+
+            lint_before, _lint_before_text = lint_snapshot()
+            needs_lint_fix = lint_before != 0
+
+            preflight = [
+                "=== 本次按钮预检 ===",
+                f"时间：{dsh_sync.local_now().isoformat(timespec='seconds')}",
+                f"新归档：{export_result.turn_count} 个轮次，{export_result.message_count} 条消息，{len(export_result.files)} 个文件",
+                f"待整理：新增 {new_count} 个来源，变更 {modified_count} 个来源",
+                f"lint 错误状态：{'有错误' if needs_lint_fix else '通过'}",
+                "",
+            ]
+            if export_result.files:
+                preflight.append("新归档来源：")
+                preflight.extend(f"- {path}" for path in export_result.files)
+                preflight.append("")
+            if export_result.warnings:
+                preflight.append("归档警告：")
+                preflight.extend(f"- {warning}" for warning in export_result.warnings)
+                preflight.append("")
+
+            if not needs_sources and not needs_lint_fix:
+                text = "没有新增对话，也没有待整理来源或 lint 错误。"
+                self._emit_done(True, "没有新内容。", text)
+                return
+
+            if not needs_sources and needs_lint_fix:
+                running_status = "当前有 lint 错误，正在让 DSH 修复…"
+            elif export_result.files:
+                running_status = (
+                    f"已归档 {export_result.turn_count} 个新轮次；正在让 DSH 分析并更新 wiki…"
+                )
+            else:
+                running_status = "发现待处理来源；正在让 DSH 继续整理…"
+
+            verified_ok, status, report = self._run_headless_and_verify(
+                DSH_PROMPT_FILE, preflight, running_status
+            )
+            if verified_ok:
+                status = "对话整理完成，已通过校验。"
+            self._emit_done(verified_ok, status, report)
+        except subprocess.TimeoutExpired:
+            self._emit_done(False, "整理超时。", "整理超过 60 分钟未结束，已终止。")
+        except Exception as exc:
+            detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            log_path = write_log(detail)
+            report = f"按钮程序出错：\n\n{exc}\n\n"
+            if log_path:
+                report += f"日志：{log_path}"
+            self._emit_done(False, "程序出错，请查看详情。", report)
+
+    def _worker_files(self, files: list[Path]) -> None:
+        try:
+            self.messages.put(("status", "正在复制文件到 sources…"))
+            copy_result = copy_files_to_sources(files)
+            preflight = [
+                "=== 本次文件提交预检 ===",
+                f"时间：{dsh_sync.local_now().isoformat(timespec='seconds')}",
+                f"选择文件：{len(files)} 个",
+                f"已复制：{len(copy_result.copied)} 个",
+                f"跳过：{len(copy_result.skipped)} 个",
+                f"失败：{len(copy_result.failed)} 个",
+                "",
+            ]
+            if copy_result.copied:
+                preflight.append("已复制文件：")
+                preflight.extend(f"- {source} → {target}" for source, target in copy_result.copied)
+                preflight.append("")
+            if copy_result.skipped:
+                preflight.append("跳过文件：")
+                preflight.extend(f"- {source}：{reason}" for source, reason in copy_result.skipped)
+                preflight.append("")
+            if copy_result.failed:
+                preflight.append("复制失败：")
+                preflight.extend(f"- {source}：{reason}" for source, reason in copy_result.failed)
+                preflight.append("")
+
+            report_lines = [
+                "=== 本次文件提交 ===",
+                f"选择 {len(files)} 个文件，已复制 {len(copy_result.copied)} 个，"
+                f"跳过 {len(copy_result.skipped)} 个，失败 {len(copy_result.failed)} 个。",
+            ]
+            for source, target in copy_result.copied:
+                if source.name == target.name:
+                    report_lines.append(f"- 已复制：{target.name}")
+                else:
+                    report_lines.append(f"- 已重命名复制：{source.name} → {target.name}")
+            for source, reason in copy_result.skipped:
+                report_lines.append(f"- 跳过：{source.name}（{reason}）")
+            for source, reason in copy_result.failed:
+                report_lines.append(f"- 失败：{source.name}（{reason}）")
+            copy_report = "\n".join(report_lines)
+
+            if copy_result.failed:
+                copy_report += (
+                    "\n\n复制失败，本次没有启动自动整理。"
+                    "修复后再次提交即可；已成功复制的文件会保留在 sources 中。"
+                )
+                log_path = write_log("\n".join(preflight))
+                if log_path:
+                    copy_report += f"\n\n日志：{log_path}"
+                self._emit_done(
+                    False,
+                    "有文件复制失败，请查看详情。",
+                    copy_report,
+                    clear_drop=False,
+                )
+                return
+
+            if not copy_result.copied and not copy_result.skipped:
+                self._emit_done(False, "没有可提交的文件。", copy_report, clear_drop=False)
+                return
+
+            lint_before, _lint_before_text = lint_snapshot()
+            new_count, modified_count = pending_source_counts()
+            needs_sources = bool(copy_result.copied) or new_count > 0 or modified_count > 0
+            needs_lint_fix = lint_before != 0
+
+            if not needs_sources and not needs_lint_fix:
+                text = copy_report + "\n\n没有新增来源，也没有待处理来源或 lint 错误。"
+                self._emit_done(True, "文件已在 sources 中。", text, clear_drop=True)
+                return
+
+            if copy_result.copied:
+                running_status = (
+                    f"已复制 {len(copy_result.copied)} 个文件；正在整理新来源…"
+                )
+            elif not needs_sources and needs_lint_fix:
+                running_status = "当前有 lint 错误，正在修复…"
+            else:
+                running_status = "发现待处理来源；正在整理…"
+
+            verified_ok, status, report = self._run_headless_and_verify(
+                FILE_PROMPT_FILE,
+                preflight,
+                running_status,
+                log_header="文件整理最终汇报",
+            )
+            if verified_ok:
+                status = "文件整理完成，已通过校验。"
+            self._emit_done(
+                verified_ok,
+                status,
+                copy_report + "\n\n" + report,
+                clear_drop=verified_ok,
+            )
+        except subprocess.TimeoutExpired:
+            self._emit_done(False, "整理超时。", "整理超过 60 分钟未结束，已终止。")
+        except Exception as exc:
+            detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            log_path = write_log(detail)
+            report = f"按钮程序出错：\n\n{exc}\n\n"
+            if log_path:
+                report += f"日志：{log_path}"
+            self._emit_done(False, "程序出错，请查看详情。", report)
+
+    def _poll_messages(self) -> None:
+        try:
+            while True:
+                kind, payload = self.messages.get_nowait()
+                if kind == "status":
+                    self.status_label.configure(text=str(payload), text_color=MUTED)
+                elif kind == "done":
+                    data = payload if isinstance(payload, dict) else {}
+                    success = bool(data.get("success"))
+                    status = str(data.get("status") or "")
+                    report = str(data.get("report") or "")
+                    clear_drop = bool(data.get("clear_drop"))
+                    self._set_busy(False)
+                    self.status_label.configure(
+                        text="就绪。" if success else status,
+                        text_color=MUTED if success else ERROR,
+                    )
+                    self._record_last_run(success, status, report)
+                    if clear_drop:
+                        self._clear_drop()
+                    else:
+                        self._refresh_buttons()
+                    self._update_info()
+        except queue.Empty:
+            pass
+        if self.root.winfo_exists():
+            self.root.after(100, self._poll_messages)
+
+    # ---- 详情窗口 -------------------------------------------------------
+
+    def _show_details(self) -> None:
+        if not self.last_report:
+            return
+        if self.details_window is not None and self.details_window.winfo_exists():
+            self._refresh_details()
+            self.details_window.lift()
+            self.details_window.focus_force()
+            return
+
+        win = ctk.CTkToplevel(self.root)
+        self.details_window = win
+        win.title("Lexi · 整理详情")
+        win.configure(fg_color=BG)
+        center_window(win, 760, 560)
+        win.minsize(600, 400)
+        win.transient(self.root)
+        icon = current_icon_path()
+        if icon.is_file():
+            try:
+                win.iconbitmap(default=str(icon))
+            except Exception:
+                pass
+
+        outer = ctk.CTkFrame(win, fg_color=BG, corner_radius=0)
+        outer.pack(fill="both", expand=True, padx=24, pady=20)
+
+        head = ctk.CTkFrame(outer, fg_color=BG, corner_radius=0)
+        head.pack(fill="x")
+        ctk.CTkLabel(
+            head,
+            text="整理详情",
+            font=ctk.CTkFont(family=FONT_UI, size=16, weight="bold"),
+            text_color=TEXT,
+            anchor="w",
+        ).pack(side="left")
+        ctk.CTkLabel(
+            head,
+            text=self.last_time_label.cget("text"),
+            font=ctk.CTkFont(family=FONT_UI, size=11),
+            text_color=MUTED,
+            anchor="e",
+        ).pack(side="right")
+
+        self.details_text = ctk.CTkTextbox(
+            outer,
+            fg_color=SURFACE,
+            text_color=TEXT,
+            border_width=1,
+            border_color=BORDER,
+            corner_radius=18,
+            font=ctk.CTkFont(family=FONT_UI, size=12),
+            scrollbar_button_color=BORDER,
+            scrollbar_button_hover_color=SURFACE_HOVER,
+            wrap="word",
+        )
+        self.details_text.pack(fill="both", expand=True, pady=(16, 12))
+
+        bottom = ctk.CTkFrame(outer, fg_color=BG, corner_radius=0)
+        bottom.pack(fill="x")
+        ctk.CTkButton(
+            bottom,
+            text="复制",
+            font=ctk.CTkFont(family=FONT_UI, size=11),
+            fg_color=SURFACE,
+            hover_color=SURFACE_HOVER,
+            text_color=TEXT,
+            corner_radius=16,
+            height=34,
+            width=76,
+            border_width=0,
+            command=self._copy_report,
+        ).pack(side="left")
+        ctk.CTkButton(
+            bottom,
+            text="关闭",
+            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            fg_color=WHITE,
+            hover_color=WHITE_HOVER,
+            text_color="#111113",
+            corner_radius=16,
+            height=34,
+            width=86,
+            border_width=0,
+            command=self._close_details,
+        ).pack(side="right")
+
+        win.protocol("WM_DELETE_WINDOW", self._close_details)
+        self._refresh_details()
+        try:
+            win.update_idletasks()
+            enable_window_rounding(win)
+        except Exception:
+            pass
+        win.focus_set()
+
+    def _refresh_details(self) -> None:
+        if self.details_window is None or self.details_text is None:
+            return
+        try:
+            if not self.details_window.winfo_exists():
+                return
+            self.details_text.configure(state="normal")
+            self.details_text.delete("1.0", "end")
+            self.details_text.insert("1.0", self.last_report or "")
+            self.details_text.configure(state="disabled")
+            self.details_text.see("1.0")
+        except Exception:
+            pass
+
+    def _copy_report(self) -> None:
+        if not self.last_report:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.last_report)
+        except Exception:
+            pass
+
+    def _close_details(self) -> None:
+        if self.details_window is not None:
+            try:
+                self.details_window.destroy()
+            except Exception:
+                pass
+        self.details_window = None
+        self.details_text = None
+
+    # ---- 关闭窗口 -------------------------------------------------------
+
+    def _on_close(self) -> None:
+        if self.busy:
+            from tkinter import messagebox
+
+            if not messagebox.askyesno(
+                "仍在整理",
+                "Lexi 仍在后台整理。现在关闭窗口会中断等待，但已写入的来源文件不会丢失。\n\n确定关闭吗？",
+                parent=self.root,
+            ):
+                return
+        self._close_details()
+        self.root.destroy()
+
+
+def main() -> None:
+    root = ctk.CTk()
+    LexiApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

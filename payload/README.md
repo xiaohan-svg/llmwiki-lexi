@@ -1,0 +1,130 @@
+# LLM Wiki 框架（Obsidian 原生版）
+
+本库按 [lucasastorian/llmwiki](https://github.com/lucasastorian/llmwiki) 的方法搭建：把原始资料放在只读的 `sources/`，由 AI 编译和维护 `wiki/`，用脚注追溯来源，用 Obsidian 双链形成知识图谱。
+
+这是一个干净的初始库，没有预置的个人来源、主题或知识页。安装程序已经准备好像这边需要的基础环境：
+
+- Obsidian 库已经创建；用 Obsidian 打开即可。
+- `dsh-obsidian` 插件已安装到 DSH 桌面 profile，并绑定到本库。
+- Lexi 的 Python 环境位于 `.llmwiki/venv`，桌面已有 `Lexi` 快捷方式。
+- Lexi 使用 DSH 的 `llmwiki` headless profile，不会覆盖你已有的 `headless` profile。
+- DSH 对话归档基线已设置为安装时刻；只归档此后的新对话。
+
+> 这里采用的是 **Obsidian 原生框架**，不是上游的完整应用部署。本库没有 llmwiki 的 Web 应用、MCP 服务或 SQLite 索引；浏览和检索使用 Obsidian 自带的搜索、双链和关系图，`tools/llmwiki.py` 负责来源扫描、进度记录和规范检查。
+
+## 快速开始
+
+1. 打开桌面上的 **Lexi**，点击“开始整理新增对话”；或者把资料拖入 Lexi 的虚线框并点击“提交并编译”。
+2. 也可以把 PDF、Word、Markdown、文本、表格、图片、网页剪藏等原始资料直接放进 `sources/`。保留原始文件名，不要移动或改写原件。
+3. 在 Obsidian 中可以打开 [[wiki/overview|LLM Wiki 总览]] 查看编译结果。
+4. 想手动运行工具时，使用安装好的 Python 环境：
+
+   ```powershell
+   .\.llmwiki\venv\Scripts\python.exe tools\llmwiki.py scan
+   .\.llmwiki\venv\Scripts\python.exe tools\llmwiki.py lint
+   ```
+
+5. 对 DSH agent 说：
+
+   > 请阅读根目录的 `AGENTS.md`，先运行来源扫描，再按其中的工作流整理新增来源。
+
+## 目录结构
+
+```text
+.
+├── README.md                    # 本说明
+├── AGENTS.md                    # AI 维护者必读的操作手册
+├── CLAUDE.md                    # Claude Code 入口，指向 AGENTS.md
+├── sources/                     # 原始资料区（只读，AI 不得修改）
+│   └── dsh/                     # DSH 对话自动归档（Lexi 生成）
+├── wiki/                        # 编译后的知识页
+│   ├── overview.md              # 总枢纽页
+│   ├── concepts/                # 概念
+│   ├── entities/                # 实体
+│   ├── comparisons/             # 对比（按需）
+│   └── assets/                  # 可选：SVG 等自制附件
+├── templates/                   # Obsidian 模板
+├── prompts/                     # 交互式、自动整理和维护提示词
+├── tools/
+│   ├── llmwiki.py               # 来源扫描、标记、规范检查
+│   ├── dsh_sync.py              # DSH 对话归档
+│   ├── dsh_wiki_button.py       # Lexi 一键按钮程序
+│   ├── dsh_compat.py            # DSH headless 认证跨版本兼容
+│   └── doctor.py                # 部署自检
+└── .llmwiki/
+    ├── README.md                # 运行状态目录说明
+    ├── lexi_config.json         # Lexi 使用的 DSH profile（可选）
+    ├── state.json               # 来源处理状态（由工具维护）
+    └── dsh_state.json           # DSH 对话归档基线和轮次进度
+```
+
+## 日常工作流
+
+### 整理新来源
+
+1. 把资料放进 `sources/`，或使用 Lexi 的文件提交功能。
+2. 运行来源扫描，查看新增、变更和缺失的来源。
+3. 使用 [[prompts/整理新来源|整理新来源提示词]]，或让 AI 按 `AGENTS.md` 整理。
+4. AI 会阅读来源、创建或更新概念页和实体页、补充脚注与双链、更新总览。
+5. 检查通过后，用 `python tools/llmwiki.py mark --all-changed` 标记已处理来源。
+
+一份有价值的来源通常会涉及 5–15 个知识页；不要只做一份摘要。也不要把一次性的聊天回答直接当成知识页：有长期价值的回答应该被整理、引用并链接进 wiki。
+
+### 提问与归档
+
+向 DSH agent 提问时，要求它先在 `wiki/` 检索、必要时回到 `sources/` 核对，再用脚注给出处。一个有长期价值的回答应整理成新的知识页，并更新相关页面和总览。
+
+### 定期维护
+
+使用 [[prompts/维护检查|维护检查提示词]]，或运行：
+
+```powershell
+.\.llmwiki\venv\Scripts\python.exe tools\llmwiki.py lint
+```
+
+`lint` 会检查 frontmatter、脚注与来源引用、内部链接、孤立页、未引用来源和视觉元素等。错误必须修复，警告按维护债务逐项处理；随后还要进行语义检查：矛盾、过时结论、遗漏的概念页、薄弱的综合和缺失的交叉引用。
+
+### 自动维护
+
+- 交互式整理：复制 [[prompts/整理新来源|整理新来源提示词]] 的内容。
+- 每晚自动整理：复制 [[prompts/每晚自动整理|每晚自动整理提示词]]，配置到 Claude Code Routines、Codex 或其他 AI 客户端的定时任务中。
+- 也可以使用 Windows 任务计划程序调用你常用的 AI CLI；请确保命令从本库根目录启动，并在结束时检查 `lint` 结果。
+- 定时任务只应在全部来源处理完且 `lint` 没有错误后，才运行 `mark --all-changed`。
+- 手动触发：使用桌面上的 Lexi 快捷方式。
+
+本框架的详细规则以 [[AGENTS|AI 操作手册]] 为准，模板位于 `templates/`。Obsidian 的“模板”核心插件已设置为使用该目录。
+
+## Lexi 手动按钮
+
+双击桌面快捷方式 **Lexi** 后：
+
+- 点击“开始整理新增对话”会把 DSH 之后完成的顶层对话归档到 `sources/dsh/`，再按 `prompts/整理DSH对话.md` 自动整理。
+- 把文件拖入虚线框（或点击框选择文件）后，“提交并编译”变得可用；点击后文件会复制到 `sources/`，再按 `prompts/整理提交文件.md` 整理。原文件保留，不移动；同名且内容相同的文件跳过，同名但内容不同的文件自动改名，不会覆盖已有来源。
+- 整理成功后，窗口底部会显示结果；点击“查看详情”可以查看汇报、校验状态和日志位置。
+
+## DSH 兼容层
+
+DSH 从 `0.2.1-alpha.2` 起，随附的 headless 组合默认禁用已保存凭据（`credentials` / `authorization` / `deepseek-account` 等）。旧 profile 在这类版本上会报 `ACCOUNT_SIGN_IN_REQUIRED`，即使桌面端已经登录。
+
+Lexi 0.2.1 每次调用 headless 前会读取 DSH 当前实际组合；发现这些认证插件被禁用时，自动生成 `.llmwiki/dsh_headless_compat.yml`，并在本次调用中通过 DSH 官方的 `--patch` 临时恢复。它不修改 DSH profile，不读取或复制凭据。核心逻辑在 `tools/dsh_compat.py`。
+
+## 部署自检
+
+本库带有一个只读自检脚本：
+
+```powershell
+.\.llmwiki\venv\Scripts\python.exe tools\doctor.py
+.\.llmwiki\venv\Scripts\python.exe tools\doctor.py --probe-model
+```
+
+默认只检查本地配置；`--probe-model` 会通过 DSH headless 发送一个极小的 `READY` 请求来验证登录和模型线路。它会检查 DSH、Obsidian、provider / model 是否一致、DSH 当前组合是否禁用了存储凭据、Lexi 兼容层是否可用、`dsh-obsidian` 绑定、快捷方式、Lexi 依赖和 wiki lint。
+
+## 运行环境
+
+- Windows 10/11。
+- Obsidian 桌面端。
+- DSH 桌面端已登录（不需要另外配置 API Key）。
+- Python 3.14+；安装程序会把 Lexi 的依赖装进 `.llmwiki/venv`。
+- Lexi 依赖 `customtkinter`、`tkinterdnd2` 和 `Pillow`。
+
+如果桌面快捷方式的图标显示为空白，请确认快捷方式图标指向 `%LOCALAPPDATA%\Lexi\lexi.ico`，并刷新 Windows 图标缓存。

@@ -1,0 +1,17 @@
+# Local runtime state
+.llmwiki/venv/
+.llmwiki/logs/
+.llmwiki/lexi_last_run.json
+.llmwiki/install-backups/
+.llmwiki/install-summary.json
+.llmwiki/state.json
+.llmwiki/dsh_state.json
+
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

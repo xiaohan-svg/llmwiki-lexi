@@ -1,0 +1,168 @@
+# LLM Wiki + Lexi MVP 安装包
+
+这是 LLM Wiki + Lexi 部署流程的 **MVP（最小可用版本）**：只解决一个具体场景——**在一台已经安装并登录 DSH、已经安装 Obsidian 的 Windows 电脑上，把干净的 LLM Wiki 知识库、DSH 的 Obsidian 绑定和 Lexi 一次配置好。**
+
+它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
+
+当前包版本：**0.2.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+
+## 下载
+
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.2.1.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+
+## 前提
+
+- Windows 10/11。
+- 已安装 DSH 桌面端并完成登录。
+- 如果 DSH 使用 `deepseek-account`，必须完成 DeepSeek 账号登录；如果使用 API Key，Key 必须已经保存在 DSH 中。安装器会读取 desktop profile 的 provider / model 并写进 Lexi 的 headless profile。
+- 已安装 Obsidian。
+- 能联网（安装 Lexi 的 Python 依赖、安装 `dsh-obsidian` 插件；如果缺少 Python 3.14，还需要下载 Python）。
+- **运行前先关闭 Obsidian 和 DSH**。脚本会修改两者配置并在结束后重新打开它们。
+
+## 使用
+
+解压整个文件夹后，双击 `install.cmd`；或者在 PowerShell 中运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+默认把库创建在 `文档\LLMWiki`。如果要指定其他位置：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -VaultPath "D:\LLMWiki"
+```
+
+常用参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `-VaultPath` | 指定新库的路径；目标目录必须不存在或为空 |
+| `-NoLaunch` | 只完成部署，不自动打开 Obsidian、DSH 和 Lexi |
+| `-NoShortcut` | 不创建桌面上的 Lexi 快捷方式 |
+
+## 脚本会完成
+
+1. 检查 DSH 登录状态、desktop profile 和 Obsidian；如果桌面端使用 `deepseek-account`，会确认凭据存储中确实存在 DeepSeek 账号授权，而不是只检查文件存在。
+2. 找到 Python 3.14+；如果找不到并且系统有 winget，则尝试安装 Python 3.14。
+3. 复制 `payload/` 中的干净模板到目标路径；不会复制本机已有库中的个人资料。
+4. 创建 `.llmwiki/venv`，安装固定版本的 `customtkinter`、`tkinterdnd2`、`Pillow`。
+5. 运行 `tools/dsh_sync.py init`，把 DSH 归档基线设为当前时间。
+6. 从 DSH desktop profile 的 `cordis.patch.yml` 读取 `agent-default-model`，把同一个 provider / model / reasoningEffort 写入新建的 headless profile `llmwiki`。如果桌面端配置缺失，才回退到 `deepseek-account` / `deepseek-flash` / `high`。它不会覆盖你已经存在的 `headless` profile。
+7. 在 DSH desktop profile 安装 `dsh-obsidian@1.0.0`，写入 `vaultPath`；如已有 `obsidian` 配置会更新路径并保留备份。
+8. 把新库注册到 Obsidian 配置并设为当前库。
+9. 备份修改过的 DSH、Obsidian 配置到 `<库>\.llmwiki\install-backups\<时间>\`。
+10. 创建桌面快捷方式 `Lexi.lnk`，指向库内的虚拟环境；默认打开 Obsidian、DSH 和 Lexi。
+
+## 自检
+
+安装包带有只读的 `doctor.cmd` / `doctor.ps1`，可以在安装后或出错后运行。默认只检查本地配置，不调用模型：
+
+```powershell
+.\doctor.cmd
+.\doctor.cmd -VaultPath "D:\LLMWiki"
+```
+
+它会检查：
+
+- Windows、Python 3.14+ 和 `compression.zstd`；
+- DSH / Obsidian 安装、DSH 版本、凭据文件；
+- DSH 桌面端和 Lexi headless profile 的 provider / model 是否一致；
+- DeepSeek 账号授权或 API Key 是否看起来存在；
+- DSH 当前 headless 组合是否禁用了存储凭据，以及库内 Lexi 是否带有兼容层；
+- `dsh-obsidian` 插件、bundle 和 `vaultPath`；
+- Obsidian 库注册；
+- 库模板文件、DSH 归档基线；
+- `Lexi.lnk` 的目标和参数、Lexi Python 及依赖；
+- `tools/llmwiki.py lint`。
+
+要真正验证模型认证，加 `-ProbeModel`。它会通过 DSH headless 发送一个极小的 `READY` 请求，确认账号、provider 和模型线路可用：
+
+```powershell
+.\doctor.cmd -VaultPath "D:\LLMWiki" -ProbeModel
+```
+
+自检脚本只读取和报告，不会修改配置、不会修复问题。对发现的问题按“修复建议”处理即可。带 `-ProbeModel` 时，如果检测到 DSH 新版默认禁用存储凭据，会像 Lexi 一样用临时 overlay 恢复后再测试。
+
+## DSH 版本兼容
+
+DSH 从 `0.2.1-alpha.2` 起，随附的 `headless` 组合默认禁用已保存凭据（`credentials`、`authorization`、`deepseek-account` 等行设为 `disabled: true`）。旧 LLM Wiki profile 在这类版本的第一次模型调用会报 `ACCOUNT_SIGN_IN_REQUIRED`，即使桌面端已经登录。
+
+Lexi 0.2.1 起采用**按当前实际组合探测**的方式，而不是写死版本号：
+
+1. 每次调用 headless 前先执行 `--dump-config`；
+2. 如果发现存储认证相关的插件被禁用，生成 `<库>\.llmwiki\dsh_headless_compat.yml`；
+3. 只在本次调用追加 DSH 官方的 `--patch <overlay>`，重新启用被禁用的认证插件；
+4. 不改 DSH profile，不读取或复制凭据，也不影响其他 DSH 会话。
+
+在 DSH `0.2.0-rc.2`（无需 overlay）和 `0.3.0-rc.5`（实际使用 overlay）上验证过。若未来 DSH 再次改动认证插件名称或机制，需要更新 `tools/dsh_compat.py`。
+
+## 仍然需要手动做的一点
+
+**DSH 的“工作区”目前没有自动创建。** 安装后 `dsh-obsidian` 已经可以访问这个库（`vaultWorkspaceOnly` 为 `false`），但如果你的 DSH 需要先选一个工作区/文件夹，第一次打开 DSH 时在界面里选择新库目录即可。之后就能直接让 agent 读写这个库。
+
+## 限制与说明
+
+- 只支持 Windows。
+- 安装器会从 desktop profile 的 `cordis.patch.yml` 读取 `agent-default-model`；只有这一步找不到时，才回退到 `deepseek-account` / `deepseek-flash` / `reasoningEffort: high`。如果桌面端把模型设置保存在别处，安装后请用 `doctor.cmd` 检查 provider 是否一致。
+- 安装过程会运行 `dsh --profile llmwiki --dump-config` 等本地初始化检查，但不会发起模型请求；真正的 headless 模型调用发生在第一次用 Lexi 整理时，或用 `doctor.cmd -ProbeModel` 做端到端检查时。
+- Obsidian 的自动打开是尽量自动完成；如果它没有自动切换到新库，在 Obsidian 中用“打开文件夹作为仓库”选择库目录即可，库已经完成注册。
+- 本机测试环境是 DSH `0.2.0-rc.2` 和 `0.3.0-rc.5`、Obsidian `1.15.1`、Python `3.14.6`。DSH 未来更新后插件命令或 profile 格式仍可能变化。
+- 安装过程中会联网；离线时会失败并给出错误。
+- 安装器不会修改或复制 DSH 登录凭据；doctor 只检查凭据记录名和授权状态，不输出 token。Lexi 兼容层调用的是 DSH 自己的已登录账号。
+- Lexi 的兼容层只恢复 DSH 当前实际组合里被禁用的存储认证插件；如果未来 DSH 再次改变认证方式，需要更新 `tools/dsh_compat.py`。
+- 如果安装中途失败，目标库可能只写入了部分文件；请查看错误输出。重新安装前需要先处理这个目录。
+- DSH 工作区不是由插件创建的；`dsh-obsidian` 只负责让 agent 访问本地笔记库。
+- 这个版本没有自动更新、卸载器、代码签名或 GUI 界面。
+- 这个安装包面向**新环境**。如果这台机器的 DSH desktop profile 已经配置了 `dsh-obsidian`，或桌面已经有 `Lexi` 快捷方式，按默认参数运行会切换 DSH 的库绑定并覆盖快捷方式（原配置会备份）。不建议直接在一台已经在用的工作机器上按默认参数运行；请用新电脑、虚拟机或新的 Windows 用户测试。
+
+## 安装包里的文件
+
+```text
+llmwiki-mvp/
+├── install.cmd          # 双击安装入口
+├── install.ps1          # PowerShell 启动器：找 Python、建快捷方式、启动应用
+├── bootstrap.py         # 实际安装逻辑
+├── doctor.cmd           # 双击自检入口
+├── doctor.ps1           # 自检启动器
+├── README.md            # 本文件
+├── .gitignore           # 不提交构建产物和缓存
+├── CHANGELOG.md         # 变更记录
+├── LICENSE              # Apache License 2.0
+├── NOTICE               # 上游与方法来源的归属声明
+├── VERSION
+└── payload/             # 干净的 Obsidian 库模板
+    ├── README.md
+    ├── AGENTS.md
+    ├── CLAUDE.md
+    ├── prompts/
+    ├── templates/
+    ├── tools/
+    ├── requirements.txt
+    ├── .obsidian/
+    ├── .llmwiki/
+    ├── sources/
+    └── wiki/
+```
+
+`payload/` 里的 `sources/` 和 `wiki/` 是干净的初始状态，不包含个人知识。
+
+## 安装后验证
+
+打开 Obsidian 新库并运行 Lexi 之前，可以先检查：
+
+1. `<库>\.llmwiki\install-summary.json` 是否生成。
+2. 用虚拟环境的 Python 运行：
+
+   ```powershell
+   .\.llmwiki\venv\Scripts\python.exe tools\llmwiki.py lint
+   ```
+
+3. 用 `dsh --profile llmwiki --dump-config` 检查 headless profile（需要 DSH CLI 在 PATH 中，或使用安装好的路径）。
+4. 在 DSH 里问 agent：“列出这个 Obsidian 库里有哪些 Markdown 文件”来确认 `dsh-obsidian` 工具可用。
+
+第一次真正执行自动整理时，Lexi 会使用已登录的 DSH 账号运行 headless 整理；不会再配置或复制任何账号信息。
+
+## 许可与致谢
+
+本项目采用 [Apache License 2.0](LICENSE)。它遵循 [lucasastorian/llmwiki](https://github.com/lucasastorian/llmwiki) 的方法，是独立的 Windows MVP 实现，并非上游官方发行版；归属声明见 [NOTICE](NOTICE)，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
