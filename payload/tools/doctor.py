@@ -27,7 +27,7 @@ from pathlib import Path
 
 import dsh_compat
 
-DOCTOR_VERSION = "0.2.1"
+DOCTOR_VERSION = "0.2.2"
 DEFAULT_HEADLESS_PROFILE = "headless"
 ACCOUNT_RECORD = "deepseek-account-platform/default"
 DSH_APP_NAME = "DeepSeek Harness.exe"
@@ -476,10 +476,19 @@ def probe_headless_model(
     return False, detail[-4000:] if detail else "headless 请求失败，没有错误输出。"
 
 
-def lexi_supports_compat(vault: Path) -> bool:
+def lexi_compat_version(vault: Path) -> int:
+    """目标库里的 Lexi 自带的兼容层版本。
+
+    0 = 没有兼容层；1 = 只恢复存储认证；2 = 还继承桌面 provider 配置。
+    """
     button = vault / "tools" / "dsh_wiki_button.py"
     helper = vault / "tools" / "dsh_compat.py"
-    return helper.is_file() and "dsh_compat" in read_text(button)
+    if not helper.is_file() or "dsh_compat" not in read_text(button):
+        return 0
+    match = re.search(
+        r"^COMPAT_VERSION\s*=\s*[\"'](\d+)[\"']", read_text(helper), re.MULTILINE
+    )
+    return int(match.group(1)) if match else 1
 
 
 def run_checks(args: argparse.Namespace) -> int:
@@ -508,6 +517,7 @@ def run_checks(args: argparse.Namespace) -> int:
             report.add("PASS", "自检运行 Python", f"{sys.version.split()[0]}（含 compression.zstd）。")
 
     vault_exists = vault.is_dir()
+    compat_version = lexi_compat_version(vault) if vault_exists else 0
     if not vault_exists:
         report.add(
             "FAIL",
@@ -586,9 +596,16 @@ def run_checks(args: argparse.Namespace) -> int:
     else:
         report.add("PASS", "DSH 凭据文件", "存在账号凭据存储。")
 
+    desktop_patch_path = dsh_home / "profiles" / "desktop" / "cordis.patch.yml"
+    desktop_patch_text = read_text(desktop_patch_path)
     desktop_model = read_desktop_model(dsh_home)
     desktop_provider = desktop_model.get("provider", "")
     desktop_model_name = desktop_model.get("model", "")
+    mirrors_desktop_model = bool(
+        desktop_provider
+        and compat_version >= 2
+        and "agent-default-model" in dsh_compat.inherited_entry_ids(desktop_patch_text)
+    )
     if desktop_provider:
         report.add(
             "PASS",
@@ -695,8 +712,7 @@ def run_checks(args: argparse.Namespace) -> int:
                 disabled_auth = dsh_compat.disabled_auth_ids(dump.stdout)
                 if disabled_auth:
                     ids_text = "、".join(disabled_auth)
-                    if lexi_supports_compat(vault):
-                        compat_overlay = dsh_compat.auth_overlay_text(dump.stdout)
+                    if compat_version >= 1:
                         report.add(
                             "PASS",
                             "headless 存储认证兼容",
@@ -715,11 +731,81 @@ def run_checks(args: argparse.Namespace) -> int:
                         )
                 else:
                     report.add("PASS", "headless 存储认证", "当前组合没有禁用存储凭据 / 账号认证插件。")
+
+                selected_provider = desktop_provider or headless_provider
+                builtin_provider = selected_provider in (
+                    "deepseek-account",
+                    "deepseek-official",
+                )
+                inherited_ids = dsh_compat.inherited_entry_ids(
+                    desktop_patch_text, dump.stdout
+                )
+                inherited_provider_ids = [
+                    entry_id for entry_id in inherited_ids if entry_id != "agent-default-model"
+                ]
+                if inherited_provider_ids and compat_version >= 2:
+                    ids_text = "、".join(inherited_provider_ids)
+                    report.add(
+                        "PASS",
+                        "桌面 provider 配置继承",
+                        f"检测到桌面端模型/provider 配置（{ids_text}）；"
+                        "Lexi 会在运行时通过 overlay 继承给 headless。",
+                    )
+                if not builtin_provider and selected_provider:
+                    if compat_version < 2 and inherited_provider_ids:
+                        ids_text = "、".join(inherited_provider_ids)
+                        report.add(
+                            "FAIL",
+                            "桌面 provider 配置继承",
+                            f"桌面端有模型/provider 配置（{ids_text}），但当前库的 Lexi 尚未支持自动继承；"
+                            "headless 会报 NO_ADAPTER。",
+                            "更新到 0.2.2+ 的 tools/dsh_compat.py 和 tools/dsh_wiki_button.py"
+                            "（或使用该版本安装包里的工具文件）。",
+                        )
+                    elif compat_version < 2:
+                        report.add(
+                            "WARN",
+                            "桌面 provider 配置继承",
+                            f"当前 provider 是 {selected_provider}，但当前库的 Lexi 尚未支持继承"
+                            "桌面端模型/provider 配置。",
+                            "更新到 0.2.2+ 的 Lexi 工具。",
+                        )
+                    elif not inherited_provider_ids:
+                        report.add(
+                            "WARN",
+                            "桌面 provider 配置继承",
+                            f"当前 provider 是 {selected_provider}，但在桌面 profile patch 中"
+                            "没有找到可继承的 llm-pi-ai 等适配器配置。",
+                            "在 DSH 桌面端“模型”设置里确认该 provider 已配置，或运行 "
+                            "doctor --probe-model 查看实际错误。",
+                        )
+                elif builtin_provider and compat_version < 2 and inherited_provider_ids:
+                    report.add(
+                        "INFO",
+                        "桌面 provider 配置继承",
+                        "桌面端还有 qwen 等 provider 配置；当前使用 DeepSeek 内置 provider，"
+                        "但切到 pi-ai provider 前需要 Lexi 0.2.2+。",
+                    )
+
+                if compat_version >= 2:
+                    compat_overlay = dsh_compat.compat_overlay_text(
+                        dump.stdout, desktop_patch_text
+                    )
+                elif compat_version >= 1:
+                    # 0.2.1 的 Lexi 只恢复认证，不继承 provider 配置。
+                    compat_overlay = dsh_compat.auth_overlay_text(dump.stdout)
         except Exception as exc:  # noqa: BLE001
             report.add("WARN", "DSH headless profile 加载", f"无法执行 dump-config：{exc}")
 
     if desktop_provider and headless_provider:
-        if desktop_provider != headless_provider:
+        if mirrors_desktop_model:
+            report.add(
+                "PASS",
+                "桌面端与 Lexi provider 一致",
+                f"Lexi 运行时通过 overlay 使用桌面端当前模型："
+                f"{desktop_provider} / {desktop_model_name or '（未写）'}。",
+            )
+        elif desktop_provider != headless_provider:
             report.add(
                 "FAIL",
                 "桌面端与 Lexi provider 一致",
@@ -989,6 +1075,11 @@ def run_checks(args: argparse.Namespace) -> int:
                         )
                     elif "MISSING_CREDENTIAL" in detail:
                         fix = "当前 provider 缺少 API Key；在 DSH 中保存 API Key，或让 provider 与桌面端一致。"
+                    elif "NO_ADAPTER" in detail:
+                        fix = (
+                            "headless 还没有当前 provider 的适配器配置。确认 DSH 桌面端“模型”设置里"
+                            "该 provider 已配置，并更新到 Lexi 0.2.2+（会继承 llm-pi-ai 等配置）。"
+                        )
                     report.add("FAIL", "模型认证实测", detail, fix)
             finally:
                 if overlay_path:

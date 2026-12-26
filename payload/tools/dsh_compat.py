@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DSH headless 跨版本认证兼容探测。
+"""DSH headless 跨版本兼容 overlay 生成。
 
 背景
 ----
@@ -20,6 +20,11 @@ profile 追加这些行：
 
 同等的 `--patch <文件>` overlay 也被支持。本模块根据 DSH 当前实际 dump 出来的
 组合决定是否需要 overlay；不比较版本号，也不修改 DSH profile 文件。
+
+另外，桌面端通过“模型”设置添加的 qwen 等 pi-ai 提供方，以及 DeepSeek API
+路由配置，只保存在桌面 profile 的 `cordis.patch.yml` 里。Lexi 需要把这些
+配置一起带入 headless，否则会报 `NO_ADAPTER`。本模块也只复制与模型相关的
+条目，不复制 UI 设置；凭据值仍在 DSH 的凭据存储中。
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ import os
 import re
 from pathlib import Path
 
-COMPAT_VERSION = "1"
+COMPAT_VERSION = "2"
 OVERLAY_RELATIVE = Path(".llmwiki") / "dsh_headless_compat.yml"
 
 # 这些插件负责“读取并使用已经保存的凭据”。只在 DSH 当前组合里实际存在、
@@ -111,6 +116,122 @@ def auth_overlay_text(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _raw_patch_blocks(text: str) -> list[list[str]]:
+    """把 patch 文件拆成顶层 list 条目（保留 config 的嵌套 YAML）。"""
+    blocks: list[list[str]] = []
+    current: list[str] | None = None
+    for line in text.splitlines():
+        if re.match(r"^-\s", line):
+            if current is not None:
+                blocks.append(current)
+            current = [line]
+        elif current is not None:
+            current.append(line)
+    if current is not None:
+        blocks.append(current)
+    for block in blocks:
+        while block and (not block[-1].strip() or block[-1].lstrip().startswith("#")):
+            block.pop()
+    return blocks
+
+
+def _block_fields(block: list[str]) -> dict[str, str]:
+    """读取一个顶层 patch 条目的 id、name、disabled 等标量字段。"""
+    if not block:
+        return {}
+    first = re.match(r"^-\s+id:\s*(.+?)\s*$", block[0])
+    if not first:
+        return {}
+    fields = {"id": _unquote(first.group(1))}
+    for line in block[1:]:
+        # 只读条目的顶层字段（缩进两格），不读 config 内部。
+        field = re.match(r"^  ([A-Za-z0-9_-]+):\s*(.*?)\s*$", line)
+        if field:
+            fields.setdefault(field.group(1), _unquote(field.group(2)))
+    return fields
+
+
+def _headless_adapter_ids(dump_text: str) -> set[str]:
+    """从 headless 实际组合里找出模型 adapter 条目 id。"""
+    ids = {"llm-pi-ai", "llm-deepseek", "llm-deepseek-account"}
+    for entry in dump_entries(dump_text):
+        entry_id = entry.get("id", "")
+        name = entry.get("name", "")
+        if not entry_id or not name.startswith("@deepseek-ai/dsh-llm-"):
+            continue
+        if entry_id in ("llm", "llm-retry"):
+            continue
+        ids.add(entry_id)
+    return ids
+
+
+def inherited_entry_ids(desktop_patch_text: str, headless_dump_text: str = "") -> list[str]:
+    """列出会从桌面端继承的模型相关条目 id。"""
+    adapters = _headless_adapter_ids(headless_dump_text)
+    result: list[str] = []
+    for block in _raw_patch_blocks(desktop_patch_text):
+        fields = _block_fields(block)
+        entry_id = fields.get("id", "")
+        name = fields.get("name", "")
+        if not entry_id:
+            continue
+        if (
+            entry_id == "agent-default-model"
+            or entry_id in adapters
+            or (name.startswith("@deepseek-ai/dsh-llm-") and name.endswith("/provider"))
+        ):
+            result.append(entry_id)
+    return result
+
+
+def provider_inheritance_overlay_text(
+    desktop_patch_text: str, headless_dump_text: str = ""
+) -> str:
+    """继承桌面端的当前模型选择及 LLM provider 配置（如 llm-pi-ai）。"""
+    adapters = _headless_adapter_ids(headless_dump_text)
+    chosen: list[str] = []
+    for block in _raw_patch_blocks(desktop_patch_text):
+        fields = _block_fields(block)
+        entry_id = fields.get("id", "")
+        name = fields.get("name", "")
+        if not entry_id:
+            continue
+        if not (
+            entry_id == "agent-default-model"
+            or entry_id in adapters
+            or (name.startswith("@deepseek-ai/dsh-llm-") and name.endswith("/provider"))
+        ):
+            continue
+        # 继承的是配置，不继承桌面端把该条目标成禁用的开关。
+        cleaned = [block[0]] + [
+            line for line in block[1:] if not re.match(r"^  disabled\s*:", line)
+        ]
+        chosen.append("\n".join(cleaned).rstrip())
+    if not chosen:
+        return ""
+    header = [
+        "# Lexi DSH compatibility: inherit the desktop's current model selection",
+        "# and LLM adapter configuration. This carries pi-ai providers such as",
+        "# qwen-token-plan-cn, zai-coding-cn and custom gateways into headless.",
+        "# Passed as a runtime --patch; DSH profile files are not edited.",
+    ]
+    return "\n".join(header) + "\n" + "\n\n".join(chosen) + "\n"
+
+
+def compat_overlay_text(headless_dump_text: str, desktop_patch_text: str = "") -> str:
+    """组合「存储认证恢复」和「桌面模型/provider 配置继承」overlay。"""
+    parts: list[str] = []
+    auth = auth_overlay_text(headless_dump_text)
+    if auth:
+        parts.append(auth.rstrip())
+    inherited = provider_inheritance_overlay_text(desktop_patch_text, headless_dump_text)
+    if inherited:
+        parts.append(inherited.rstrip())
+    if not parts:
+        return ""
+    return "\n\n".join(parts) + "\n"
+
+
 def write_overlay(vault: Path, text: str) -> Path:
     """把 overlay 写入库内固定位置；内容不变时不重写。"""
     path = Path(vault) / OVERLAY_RELATIVE
@@ -140,6 +261,15 @@ def explain_headless_error(text: str) -> str:
         return "DSH 桌面端的 DeepSeek 账号授权已失效，请重新登录后再试。"
     if "MISSING_CREDENTIAL" in value:
         return "当前 provider 缺少凭据：请确认 DeepSeek API Key 已保存在 DSH，或让 provider 与桌面端保持一致。"
+    if "NO_ADAPTER" in value:
+        return (
+            "当前 provider 的适配器没有挂载到 headless。常见于 DSH 桌面端使用 qwen 等 "
+            "pi-ai 提供方，但 headless profile 没有继承它的 providers 配置。\n"
+            "Lexi 0.2.2 起会自动继承桌面端的模型选择与 llm-pi-ai / llm-deepseek "
+            "配置；请更新 Lexi 后重试，或在 DSH 桌面端临时切换到 DeepSeek 账号。"
+        )
+    if "UNKNOWN_MODEL" in value:
+        return "当前 provider 不认识所选模型：请在 DSH 桌面端重新选择一次模型，再运行 Lexi。"
     if "--patch" in value and ("unknown option" in value.lower() or "未知选项" in value):
         return "这版 DSH 的 CLI 不支持 --patch；请把凭据兼容行写进 profile 的 cordis.patch.yml，或升级 DSH。"
     return ""

@@ -49,7 +49,7 @@
 │   ├── llmwiki.py               # 来源扫描、标记、规范检查
 │   ├── dsh_sync.py              # DSH 对话归档
 │   ├── dsh_wiki_button.py       # Lexi 一键按钮程序
-│   ├── dsh_compat.py            # DSH headless 认证跨版本兼容
+│   ├── dsh_compat.py            # DSH headless 认证/ provider 配置跨版本兼容
 │   └── doctor.py                # 部署自检
 └── .llmwiki/
     ├── README.md                # 运行状态目录说明
@@ -106,7 +106,14 @@
 
 DSH 从 `0.2.1-alpha.2` 起，随附的 headless 组合默认禁用已保存凭据（`credentials` / `authorization` / `deepseek-account` 等）。旧 profile 在这类版本上会报 `ACCOUNT_SIGN_IN_REQUIRED`，即使桌面端已经登录。
 
-Lexi 0.2.1 每次调用 headless 前会读取 DSH 当前实际组合；发现这些认证插件被禁用时，自动生成 `.llmwiki/dsh_headless_compat.yml`，并在本次调用中通过 DSH 官方的 `--patch` 临时恢复。它不修改 DSH profile，不读取或复制凭据。核心逻辑在 `tools/dsh_compat.py`。
+另一个常见问题：桌面端在“模型”设置里使用 qwen 等 pi-ai 提供方时，这些路由（`providers` 字典、自定义网关、DeepSeek API 路由等）只保存在桌面 profile 的 `cordis.patch.yml` 里。只把 provider 名字复制给 headless 会报 `NO_ADAPTER: no adapter registered for provider "qwen-token-plan-cn"`。
+
+Lexi 0.2.2 每次调用 headless 前会读取 DSH 当前实际组合和桌面 profile 的 patch，并生成 `.llmwiki/dsh_headless_compat.yml`：
+
+- 发现存储认证插件被禁用时，临时恢复 `credentials` / `authorization` / `deepseek-account` 等；
+- 继承桌面端当前的 `agent-default-model`，以及 `llm-pi-ai`（qwen 与自定义 provider 字典）、`llm-deepseek` 等 LLM adapter 配置；不继承 UI 设置。
+
+该文件只在本次调用中通过 DSH 官方的 `--patch` 生效。它不修改 DSH profile，也不复制凭据值；核心逻辑在 `tools/dsh_compat.py`。
 
 ## 部署自检
 
@@ -117,13 +124,13 @@ Lexi 0.2.1 每次调用 headless 前会读取 DSH 当前实际组合；发现这
 .\.llmwiki\venv\Scripts\python.exe tools\doctor.py --probe-model
 ```
 
-默认只检查本地配置；`--probe-model` 会通过 DSH headless 发送一个极小的 `READY` 请求来验证登录和模型线路。它会检查 DSH、Obsidian、provider / model 是否一致、DSH 当前组合是否禁用了存储凭据、Lexi 兼容层是否可用、`dsh-obsidian` 绑定、快捷方式、Lexi 依赖和 wiki lint。
+默认只检查本地配置；`--probe-model` 会通过 DSH headless 发送一个极小的 `READY` 请求来验证登录和模型线路。它会检查 DSH、Obsidian、provider / model 是否一致、桌面 provider 配置是否会被继承、DSH 当前组合是否禁用了存储凭据、Lexi 兼容层是否可用、`dsh-obsidian` 绑定、快捷方式、Lexi 依赖和 wiki lint。
 
 ## 运行环境
 
 - Windows 10/11。
 - Obsidian 桌面端。
-- DSH 桌面端已登录（不需要另外配置 API Key）。
+- DSH 桌面端已配置可用模型：DeepSeek 账号、DeepSeek API Key，或 qwen 等 pi-ai provider；第三方 provider 的 API Key 需已保存在 DSH 中。Lexi 会复用桌面端当前模型配置。
 - Python 3.14+；安装程序会把 Lexi 的依赖装进 `.llmwiki/venv`。
 - Lexi 依赖 `customtkinter`、`tkinterdnd2` 和 `Pillow`。
 

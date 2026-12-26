@@ -2,6 +2,20 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.2.2 — 2026-12-26
+
+### Fixed
+
+- 修复桌面端使用 qwen 等 pi-ai / 自定义 provider 时，Lexi 报 `NO_ADAPTER: no adapter registered for provider "..."` 的问题。
+- Lexi 每次调用 headless 前读取桌面 profile patch，并通过 `--patch` overlay 继承当前 `agent-default-model`、`llm-pi-ai` 的 `providers` 字典（含 qwen 路由与自定义网关）和 `llm-deepseek` 等 LLM adapter 配置。
+- 只继承模型相关条目，不继承 UI 设置，不复制凭据值；不修改桌面或 headless 的 DSH profile。
+- doctor 增加 provider 配置继承检查，`-ProbeModel` 会用同一继承 overlay 做实际验证；旧版 Lexi 会被提示升级。
+
+### Verified
+
+- 在隔离的 DSH 0.3.0-rc.5 组合中，用 pi-ai 自定义 provider 验证：未继承时是 `NO_ADAPTER`；继承配置后进入凭据校验（`MISSING_CREDENTIAL`），说明 adapter 路由已注册。
+- 当前 DSH `deepseek-account` 路径继续通过，最小 `READY` 请求成功。
+
 ## 0.2.1 — 2026-12-26
 
 首个公开版本（Apache-2.0）。

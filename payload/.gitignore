@@ -6,6 +6,7 @@
 .llmwiki/install-summary.json
 .llmwiki/state.json
 .llmwiki/dsh_state.json
+.llmwiki/dsh_headless_compat.yml
 
 # Python
 __pycache__/

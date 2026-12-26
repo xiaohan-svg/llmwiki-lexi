@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
 
-当前包版本：**0.2.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.2.2**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.2.1.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.2.2.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
 
 ## 前提
 
@@ -70,6 +70,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -VaultPath "D:\LLMWiki"
 - DSH 桌面端和 Lexi headless profile 的 provider / model 是否一致；
 - DeepSeek 账号授权或 API Key 是否看起来存在；
 - DSH 当前 headless 组合是否禁用了存储凭据，以及库内 Lexi 是否带有兼容层；
+- 桌面端在“模型”设置里添加的 provider 配置（如 `llm-pi-ai` 的 qwen / 自定义网关）是否会被 Lexi 继承；
 - `dsh-obsidian` 插件、bundle 和 `vaultPath`；
 - Obsidian 库注册；
 - 库模板文件、DSH 归档基线；
@@ -82,18 +83,25 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -VaultPath "D:\LLMWiki"
 .\doctor.cmd -VaultPath "D:\LLMWiki" -ProbeModel
 ```
 
-自检脚本只读取和报告，不会修改配置、不会修复问题。对发现的问题按“修复建议”处理即可。带 `-ProbeModel` 时，如果检测到 DSH 新版默认禁用存储凭据，会像 Lexi 一样用临时 overlay 恢复后再测试。
+自检脚本只读取和报告，不会修改配置、不会修复问题。对发现的问题按“修复建议”处理即可。带 `-ProbeModel` 时，如果检测到 DSH 新版默认禁用存储凭据，或桌面端有需要继承的模型 provider 配置，会像 Lexi 一样用临时 overlay 恢复后再测试。
 
 ## DSH 版本兼容
 
 DSH 从 `0.2.1-alpha.2` 起，随附的 `headless` 组合默认禁用已保存凭据（`credentials`、`authorization`、`deepseek-account` 等行设为 `disabled: true`）。旧 LLM Wiki profile 在这类版本的第一次模型调用会报 `ACCOUNT_SIGN_IN_REQUIRED`，即使桌面端已经登录。
 
-Lexi 0.2.1 起采用**按当前实际组合探测**的方式，而不是写死版本号：
+另一个常见问题：桌面端在“模型”设置里使用 qwen 等 pi-ai 提供方时，这些路由（`providers` 字典、自定义网关、DeepSeek API 路由等）只保存在桌面 profile 的 `cordis.patch.yml` 里。只把 provider 名字复制给 headless 会报：
+
+```text
+NO_ADAPTER: no adapter registered for provider "qwen-token-plan-cn"
+```
+
+Lexi 0.2.1 起恢复存储认证，Lexi 0.2.2 起还会把桌面端的当前模型选择和 LLM adapter 配置继承给 headless。它采用**按当前实际组合探测**的方式，而不是写死版本号：
 
 1. 每次调用 headless 前先执行 `--dump-config`；
-2. 如果发现存储认证相关的插件被禁用，生成 `<库>\.llmwiki\dsh_headless_compat.yml`；
+2. 如果发现存储认证相关的插件被禁用，恢复 `credentials` / `authorization` / `deepseek-account` 等被禁用的行；
 3. 只在本次调用追加 DSH 官方的 `--patch <overlay>`，重新启用被禁用的认证插件；
-4. 不改 DSH profile，不读取或复制凭据，也不影响其他 DSH 会话。
+4. 同时继承桌面端 `cordis.patch.yml` 中与模型相关的条目：当前 `agent-default-model`、`llm-pi-ai`（含 qwen / 自定义 provider 字典）、`llm-deepseek` 等 LLM adapter 配置；不继承 UI 设置，也不复制凭据值；
+5. 不改 DSH profile，不读取或复制凭据，也不影响其他 DSH 会话。
 
 在 DSH `0.2.0-rc.2`（无需 overlay）和 `0.3.0-rc.5`（实际使用 overlay）上验证过。若未来 DSH 再次改动认证插件名称或机制，需要更新 `tools/dsh_compat.py`。
 
@@ -104,13 +112,13 @@ Lexi 0.2.1 起采用**按当前实际组合探测**的方式，而不是写死�
 ## 限制与说明
 
 - 只支持 Windows。
-- 安装器会从 desktop profile 的 `cordis.patch.yml` 读取 `agent-default-model`；只有这一步找不到时，才回退到 `deepseek-account` / `deepseek-flash` / `reasoningEffort: high`。如果桌面端把模型设置保存在别处，安装后请用 `doctor.cmd` 检查 provider 是否一致。
+- 安装器会从 desktop profile 的 `cordis.patch.yml` 读取 `agent-default-model`；只有这一步找不到时，才回退到 `deepseek-account` / `deepseek-flash` / `reasoningEffort: high`。安装后 Lexi 每次运行前还会按桌面端当前实际配置动态镜像模型选择与 provider 配置；如果桌面端把模型设置保存在别处，请用 `doctor.cmd` 检查。
 - 安装过程会运行 `dsh --profile llmwiki --dump-config` 等本地初始化检查，但不会发起模型请求；真正的 headless 模型调用发生在第一次用 Lexi 整理时，或用 `doctor.cmd -ProbeModel` 做端到端检查时。
 - Obsidian 的自动打开是尽量自动完成；如果它没有自动切换到新库，在 Obsidian 中用“打开文件夹作为仓库”选择库目录即可，库已经完成注册。
 - 本机测试环境是 DSH `0.2.0-rc.2` 和 `0.3.0-rc.5`、Obsidian `1.15.1`、Python `3.14.6`。DSH 未来更新后插件命令或 profile 格式仍可能变化。
 - 安装过程中会联网；离线时会失败并给出错误。
 - 安装器不会修改或复制 DSH 登录凭据；doctor 只检查凭据记录名和授权状态，不输出 token。Lexi 兼容层调用的是 DSH 自己的已登录账号。
-- Lexi 的兼容层只恢复 DSH 当前实际组合里被禁用的存储认证插件；如果未来 DSH 再次改变认证方式，需要更新 `tools/dsh_compat.py`。
+- Lexi 的兼容层只恢复 DSH 当前实际组合里被禁用的存储认证插件，并继承桌面 profile 中已知的 LLM adapter 配置；如果未来 DSH 再次改变认证方式或 adapter 名称，需要更新 `tools/dsh_compat.py`。只在桌面端单独安装、headless base 没有的第三方 adapter 插件，仍需单独适配。
 - 如果安装中途失败，目标库可能只写入了部分文件；请查看错误输出。重新安装前需要先处理这个目录。
 - DSH 工作区不是由插件创建的；`dsh-obsidian` 只负责让 agent 访问本地笔记库。
 - 这个版本没有自动更新、卸载器、代码签名或 GUI 界面。

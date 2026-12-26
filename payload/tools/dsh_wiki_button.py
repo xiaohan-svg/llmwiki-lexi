@@ -9,7 +9,7 @@
 - 每次整理后做一次结果校验并显示汇报。
 
 界面使用 CustomTkinter，采用平面暗色、白色主按钮和大圆角；拖放使用 tkinterdnd2。
-不打开 DSH 桌面对话窗口，也不需要另外配置 DeepSeek API Key。
+复用 DSH 桌面端当前选中的模型/provider 配置，不打开 DSH 桌面对话窗口。
 """
 
 from __future__ import annotations
@@ -187,10 +187,11 @@ def lexi_dsh_profile() -> str:
 
 def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str, str]:
     exe, cli_js = find_dsh_paths()
+    dsh_home = dsh_sync.default_dsh_home()
 
     env = os.environ.copy()
     env["ELECTRON_RUN_AS_NODE"] = "1"
-    env["DSH_HOME"] = str(dsh_sync.default_dsh_home())
+    env["DSH_HOME"] = str(dsh_home)
     env["PYTHONUTF8"] = "1"
     for key in ("DSH_SESSION_ID", "DSH_WEB_URL", "DSH_SHELL", "DSH_PROFILE", "DSH_PROFILE_DIR"):
         env.pop(key, None)
@@ -202,8 +203,10 @@ def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str,
     profile = lexi_dsh_profile()
     command = [str(exe), "--expose-internals", str(cli_js), "--profile", profile]
 
-    # DSH 0.2.1-alpha.2 起，随附 headless 默认不用存储凭据。按当前实际组合
-    # 检测是否需要通过官方 --patch overlay 恢复，不依赖 DSH 版本号，也不改 profile。
+    # 按当前实际组合探测：DSH 0.2.1-alpha.2 起 headless 默认不再读取已保存凭据；
+    # 同时把桌面端的当前模型选择和 llm-pi-ai / llm-deepseek 等 provider 配置
+    # 继承过来。qwen 等 pi-ai 提供方若没有这份配置会报 NO_ADAPTER。
+    # 不依赖版本号，也不修改 DSH profile。
     try:
         dump = subprocess.run(
             [*command, "--dump-config"],
@@ -221,16 +224,29 @@ def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str,
             notes.append(f"DSH 兼容层：读取当前组合失败（{exc}），按 profile 原配置继续。")
     else:
         if dump.returncode == 0:
-            overlay = dsh_compat.auth_overlay_text(dump.stdout)
+            desktop_patch = dsh_home / "profiles" / "desktop" / "cordis.patch.yml"
+            try:
+                desktop_patch_text = desktop_patch.read_text(encoding="utf-8-sig")
+            except OSError:
+                desktop_patch_text = ""
+            overlay = dsh_compat.compat_overlay_text(dump.stdout, desktop_patch_text)
             if overlay:
                 overlay_path = dsh_compat.write_overlay(VAULT, overlay)
                 command.extend(["--patch", str(overlay_path)])
                 if notes is not None:
-                    ids = "、".join(dsh_compat.disabled_auth_ids(dump.stdout))
-                    notes.append(
-                        "DSH 兼容层：当前 headless 默认禁用已保存凭据，"
-                        f"已自动通过 overlay 恢复 {ids}。"
+                    details: list[str] = []
+                    auth_ids = dsh_compat.disabled_auth_ids(dump.stdout)
+                    if auth_ids:
+                        details.append("恢复存储认证（" + "、".join(auth_ids) + "）")
+                    inherited_ids = dsh_compat.inherited_entry_ids(
+                        desktop_patch_text, dump.stdout
                     )
+                    if inherited_ids:
+                        details.append("继承桌面端模型配置（" + "、".join(inherited_ids) + "）")
+                    if details:
+                        notes.append("DSH 兼容层：已自动" + "；".join(details) + "。")
+                    else:
+                        notes.append("DSH 兼容层：已自动应用兼容 overlay。")
         elif notes is not None:
             detail = (dump.stderr or dump.stdout or "").strip()
             detail = detail.splitlines()[-1] if detail else f"退出码 {dump.returncode}"
