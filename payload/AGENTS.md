@@ -27,12 +27,15 @@
 - `.llmwiki/state.json`：来源处理台账。**只能通过 `tools/llmwiki.py mark ...` 更新**，不要手改；它记录哪些来源已处理及其哈希。
 - `.llmwiki/dsh_state.json`：DSH 对话归档的基线时间和每个会话已归档的轮次。由 `dsh_sync.py` 维护，不要手改。
 - `.llmwiki/lexi_last_run.json`：Lexi 窗口使用的最近一次整理结果和详情；由按钮程序自动写入，不要手改。
+- `.llmwiki/job-backups/`：Lexi 整理任务开始前的 `wiki/` 与台账快照；失败、取消或超时后由 Lexi 自动回滚。
+- `.llmwiki/lexi_job.json`、`.llmwiki/job_history.jsonl`：Lexi 任务当前状态和最近 30 次摘要；由 Lexi 自动维护，不是知识来源。
 - `tools/llmwiki.py`：本地维护工具，提供 `scan`、`mark`、`lint`。
 - `tools/dsh_sync.py`：把 DSH 对话归档到 `sources/dsh/`；提供 `status`、`init`、`export`。
 - `tools/dsh_wiki_button.py`：界面名为 Lexi 的一键按钮程序，使用 CustomTkinter 与 tkinterdnd2；支持整理新增 DSH 对话，也支持拖入文件到 `sources/` 后自动整理。只由用户启动，自动整理时不要调用它。图标和辅助资源在 `tools/assets/lexi/`，快捷方式图标部署到 `%LOCALAPPDATA%\Lexi\lexi.ico`。
 - `tools/doctor.py`：LLM Wiki + Lexi 的只读部署自检脚本，检查 DSH、Obsidian、provider、插件、快捷方式、依赖和 wiki lint；`--probe-model` 会发起一次最小 headless 认证请求。它不修改配置。
 - `tools/dsh_compat.py`：DSH headless 跨版本兼容 overlay。Lexi 每次运行前读取 DSH 当前实际组合和桌面端 patch；如果新版 DSH 默认禁用了 `credentials` / `authorization` / `deepseek-account` 等存储认证插件，就临时恢复；同时继承桌面当前模型选择与 `llm-pi-ai`（qwen、自定义 provider 字典）、`llm-deepseek` 等 provider 配置。结果写入 `.llmwiki/dsh_headless_compat.yml` 并通过 `--patch` 生效，不修改 DSH profile。
 - `tools/lexi_update.py`：Lexi 自更新。检查 GitHub Release、校验 SHA-256、备份并只替换 `tools/`；失败回滚，重启 Lexi 后生效。支持 `--check` / `--apply`。
+- `tools/lexi_jobs.py`：Lexi 整理任务的可观测性、任务快照和自动回滚。整理前备份 `wiki/` 和台账；取消、失败、超时或校验不通过时恢复。
 - `templates/`：Obsidian 模板，用于新建页面。
 - `prompts/`：给 AI 的交互式、定时和自动整理提示词；`prompts/整理DSH对话.md` 和 `prompts/整理提交文件.md` 分别是 Lexi 对话整理按钮与文件提交按钮使用的 headless 指令。
 - `.obsidian/`：Obsidian 配置。除非用户明确要求，不修改。

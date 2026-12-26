@@ -41,6 +41,7 @@ def make_release_zip(path: Path, version: str = "9.9.9") -> None:
         "llmwiki-mvp/payload/tools/dsh_wiki_button.py": "# new lexi\n",
         "llmwiki-mvp/payload/tools/dsh_compat.py": "COMPAT_VERSION = '2'\n",
         "llmwiki-mvp/payload/tools/doctor.py": f'DOCTOR_VERSION = "{version}"\n',
+        "llmwiki-mvp/payload/tools/lexi_jobs.py": "JOB_STATE_VERSION = 1\n",
         "llmwiki-mvp/payload/tools/assets/new.txt": "new asset\n",
     }
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -56,6 +57,7 @@ def make_old_vault(vault: Path) -> None:
     (tools / "dsh_wiki_button.py").write_text("# old lexi\n", encoding="utf-8")
     (tools / "dsh_compat.py").write_text("COMPAT_VERSION = '2'\n", encoding="utf-8")
     (tools / "doctor.py").write_text('DOCTOR_VERSION = "0.3.0"\n', encoding="utf-8")
+    (tools / "lexi_jobs.py").write_text("JOB_STATE_VERSION = 1\n", encoding="utf-8")
     (tools / "assets" / "old.txt").write_text("old asset\n", encoding="utf-8")
     (tools / "custom_note.txt").write_text("keep me\n", encoding="utf-8")
 

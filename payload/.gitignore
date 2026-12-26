@@ -4,6 +4,10 @@
 .llmwiki/lexi_last_run.json
 .llmwiki/install-backups/
 .llmwiki/update-backups/
+.llmwiki/job-backups/
+.llmwiki/lexi_job.json
+.llmwiki/job_history.jsonl
+.llmwiki/active_job.json
 .llmwiki/install-summary.json
 .llmwiki/state.json
 .llmwiki/dsh_state.json

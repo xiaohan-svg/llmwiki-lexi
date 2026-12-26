@@ -2,6 +2,25 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.4.0 — 2026-12-26
+
+### Added
+
+- Lexi 整理任务新增 `当前任务` 卡片：实时显示当前阶段、模型/provider、耗时、思考轮数、工具调用次数和已上报的 token 用量。
+- 接入 DSH `--json` 事件流；界面可查看任务过程日志与历史记录（`.llmwiki/job_history.jsonl`）。
+- `取消整理`：终止 DSH headless 进程树，并自动把 `wiki/`、`state.json`、`dsh_state.json`、`lexi_last_run.json` 恢复到任务开始前的快照。
+- 任务失败、超时或整理结果未通过 lint / 来源台账校验时，也自动回滚；`sources/` 中新加入的原始文件不会因回滚被删除。
+- 失败后提供“重试上一次”按钮；整理历史的保留最近 30 条。
+
+### Fixed
+
+- 整理运行时界面会禁用自更新操作，避免与整理并行争抢文件。
+- 日志文件名按 job 区分，避免同一秒内多次失败互相覆盖。
+
+### Notes
+
+- 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
+
 ## 升级指南（0.2.2 及更早 → 0.3.1）
 
 **0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.3.1；之后就能在 Lexi 内自更新。**
@@ -32,7 +51,7 @@ copy /Y "<解压目录>\payload\tools\doctor.py" "C:\Users\chily\Documents\LLMWi
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.3.1`，重启即可。
+- **0.3.0 及更新用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.4.0`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

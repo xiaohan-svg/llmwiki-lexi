@@ -21,10 +21,12 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from bisect import bisect_left
 from dataclasses import dataclass, field
@@ -108,6 +110,7 @@ sys.dont_write_bytecode = True
 import dsh_sync  # noqa: E402
 import dsh_compat  # noqa: E402
 import lexi_update  # noqa: E402
+import lexi_jobs  # noqa: E402
 import llmwiki  # noqa: E402
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -186,7 +189,28 @@ def lexi_dsh_profile() -> str:
     return "headless"
 
 
-def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str, str]:
+@dataclass
+class HeadlessResult:
+    """一次最小 DSH headless 调用的兼容返回值（旧调用方按 tuple 解包）。"""
+
+    returncode: int
+    stdout: str
+    stderr: str
+    cancelled: bool = False
+    timed_out: bool = False
+
+    def __iter__(self):
+        return iter((self.returncode, self.stdout, self.stderr))
+
+
+def run_headless(
+    prompt: str,
+    notes: list[str] | None = None,
+    *,
+    progress: lexi_jobs.JobProgress | None = None,
+    cancel: lexi_jobs.CancelScope | None = None,
+    timeout: float = 3600.0,
+) -> HeadlessResult:
     exe, cli_js = find_dsh_paths()
     dsh_home = dsh_sync.default_dsh_home()
 
@@ -231,6 +255,12 @@ def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str,
             except OSError:
                 desktop_patch_text = ""
             overlay = dsh_compat.compat_overlay_text(dump.stdout, desktop_patch_text)
+            provider, model = lexi_jobs.parse_model_from_overlay(overlay)
+            if not provider or not model:
+                provider = provider or _read_model_field(desktop_patch_text, "provider")
+                model = model or _read_model_field(desktop_patch_text, "model")
+            if progress is not None:
+                progress.set(provider=provider, model=model)
             if overlay:
                 overlay_path = dsh_compat.write_overlay(VAULT, overlay)
                 command.extend(["--patch", str(overlay_path)])
@@ -253,19 +283,149 @@ def run_headless(prompt: str, notes: list[str] | None = None) -> tuple[int, str,
             detail = detail.splitlines()[-1] if detail else f"退出码 {dump.returncode}"
             notes.append(f"DSH 兼容层：读取当前组合失败（{detail}），按 profile 原配置继续。")
 
-    completed = subprocess.run(
-        [*command, "-"],
-        input=prompt,
+    return _execute_headless(
+        [*command, "--json", "-"],
+        prompt=prompt,
+        env=env,
+        progress=progress,
+        cancel=cancel,
+        timeout=timeout,
+    )
+
+
+def _read_model_field(patch_text: str, field: str) -> str:
+    """读取 agent-default-model 的 provider/model（用于无 overlay 的老 DSH）。"""
+    in_default = False
+    for line in patch_text.splitlines():
+        if re.match(r"^\s*-\s*id:\s*agent-default-model\s*$", line):
+            in_default = True
+            continue
+        if in_default:
+            if re.match(r"^\s*-\s*id:\s*", line):
+                break
+            match = re.match(rf"^\s*{field}:\s*(.+?)\s*$", line)
+            if match:
+                return match.group(1).strip().strip("'\"")
+    return ""
+
+
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """结束当前 headless 及其可能启动的子进程。"""
+    lexi_jobs.kill_process_tree(process)
+
+
+def _execute_headless(
+    command: list[str],
+    *,
+    prompt: str,
+    env: dict[str, str],
+    progress: lexi_jobs.JobProgress | None,
+    cancel: lexi_jobs.CancelScope | None,
+    timeout: float,
+) -> HeadlessResult:
+    """运行 DSH --json，读取事件流，并支持取消/超时终止整个进程树。"""
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        capture_output=True,
         cwd=str(VAULT),
         env=env,
-        timeout=3600,
+        bufsize=1,
         creationflags=CREATE_NO_WINDOW,
     )
-    return completed.returncode, completed.stdout, completed.stderr
+    if process.stdin is not None:
+        try:
+            process.stdin.write(prompt)
+            process.stdin.close()
+        except OSError:
+            pass
+
+    stdout_lines: list[str] = []
+    stderr_lines: list[str] = []
+    final_text = ""
+    lock = threading.Lock()
+    killed = {"reason": ""}
+
+    def read_stdout() -> None:
+        nonlocal final_text
+        assert process.stdout is not None
+        for raw_line in process.stdout:
+            line = raw_line.rstrip("\r\n")
+            stdout_lines.append(line)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "final":
+                final_text = str(event.get("text") or "")
+            if progress is not None:
+                try:
+                    lexi_jobs.classify_dsh_event(event, progress)
+                except Exception:
+                    pass
+
+    def read_stderr() -> None:
+        assert process.stderr is not None
+        for raw_line in process.stderr:
+            stderr_lines.append(raw_line.rstrip("\r\n"))
+
+    stdout_thread = threading.Thread(target=read_stdout, daemon=True)
+    stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    timed_out = False
+    cancelled = False
+    try:
+        while process.poll() is None:
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                killed["reason"] = "取消"
+                if progress is not None:
+                    progress.set(phase="cancel", phase_label="正在取消并回滚…", detail="")
+                    progress.event("收到取消请求，正在终止 DSH…", "warn")
+                _kill_process_tree(process)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                killed["reason"] = "超时"
+                if progress is not None:
+                    progress.set(phase="timeout", phase_label="整理超时，正在终止并回滚…", detail="")
+                    progress.event("整理超过 60 分钟未结束，已终止。", "error")
+                _kill_process_tree(process)
+                break
+            time.sleep(0.12)
+        if killed["reason"]:
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                _kill_process_tree(process)
+        else:
+            process.wait()
+        stdout_thread.join(timeout=5)
+        stderr_thread.join(timeout=5)
+    except Exception:
+        _kill_process_tree(process)
+        raise
+
+    stdout_text = "\n".join(stdout_lines).strip()
+    if final_text:
+        stdout_text = final_text
+    stderr_text = "\n".join(stderr_lines).strip()
+    return HeadlessResult(
+        returncode=124 if timed_out else (130 if cancelled else int(process.returncode or 0)),
+        stdout=stdout_text,
+        stderr=stderr_text,
+        cancelled=cancelled,
+        timed_out=timed_out,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +459,18 @@ def write_log(text: str) -> Path | None:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         stamp = dsh_sync.local_now().strftime("%Y%m%d-%H%M%S")
         path = LOG_DIR / f"button-{stamp}.log"
+        path.write_text(text, encoding="utf-8")
+        return path
+    except OSError:
+        return None
+
+
+def write_job_log(job_id: str, text: str) -> Path | None:
+    """给每次整理写独立日志，避免同一秒内的失败覆盖前一次日志。"""
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dsh_sync.local_now().strftime("%Y%m%d-%H%M%S")
+        path = LOG_DIR / f"button-{stamp}-{job_id}.log"
         path.write_text(text, encoding="utf-8")
         return path
     except OSError:
@@ -609,8 +781,15 @@ class LexiApp:
         self.last_timestamp = ""
         self.details_window: ctk.CTkToplevel | None = None
         self.details_text: ctk.CTkTextbox | None = None
+        self._details_mode = "report"
         self._update_available: lexi_update.UpdateInfo | None = None
         self._update_applied = False
+        self._progress = lexi_jobs.JobProgress()
+        self._cancel = lexi_jobs.CancelScope()
+        self._last_job_kind: str | None = None
+        self._last_dropped_files: list[Path] = []
+        self._details_job_id = ""
+        self._worker_thread: threading.Thread | None = None
 
         self._build_ui()
         self._update_drop_ui()
@@ -618,6 +797,7 @@ class LexiApp:
         self._update_info()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self._poll_messages)
+        self.root.after(250, self._tick_progress)
         self.root.after(120, self._finish_setup)
 
     # ---- 窗口与布局 -----------------------------------------------------
@@ -820,6 +1000,89 @@ class LexiApp:
         )
         self.status_label.pack(fill="x", pady=(10, 0))
 
+        self.progress_card = ctk.CTkFrame(
+            outer,
+            fg_color=SURFACE,
+            corner_radius=18,
+            border_width=1,
+            border_color=BORDER,
+        )
+        progress_inner = ctk.CTkFrame(self.progress_card, fg_color=SURFACE, corner_radius=0)
+        progress_inner.pack(fill="x", padx=16, pady=12)
+        progress_head = ctk.CTkFrame(progress_inner, fg_color=SURFACE, corner_radius=0)
+        progress_head.pack(fill="x")
+        self.progress_title = ctk.CTkLabel(
+            progress_head,
+            text="当前任务",
+            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+            text_color=TEXT,
+            anchor="w",
+        )
+        self.progress_title.pack(side="left")
+        self.progress_timer = ctk.CTkLabel(
+            progress_head,
+            text="00:00",
+            font=meta_font,
+            text_color=MUTED,
+            anchor="e",
+        )
+        self.progress_timer.pack(side="right")
+        self.progress_phase = ctk.CTkLabel(
+            progress_inner,
+            text="",
+            font=card_body_font,
+            text_color=TEXT,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self.progress_phase.pack(fill="x", pady=(8, 0))
+        self.progress_meta = ctk.CTkLabel(
+            progress_inner,
+            text="",
+            font=meta_font,
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self.progress_meta.pack(fill="x", pady=(4, 0))
+        progress_actions = ctk.CTkFrame(progress_inner, fg_color=SURFACE, corner_radius=0)
+        progress_actions.pack(fill="x", pady=(8, 0))
+        self.cancel_button = ctk.CTkButton(
+            progress_actions,
+            text="取消整理",
+            font=ctk.CTkFont(family=FONT_UI, size=11),
+            fg_color=BG,
+            hover_color=SURFACE_HOVER,
+            text_color=MUTED,
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=15,
+            height=30,
+            width=88,
+            border_width=1,
+            border_color=BORDER,
+            command=self._request_cancel,
+        )
+        self.cancel_button.pack(side="left")
+        self.retry_button = ctk.CTkButton(
+            progress_actions,
+            text="重试上一次",
+            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            fg_color=WHITE,
+            hover_color=WHITE_HOVER,
+            text_color="#111113",
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=15,
+            height=30,
+            width=88,
+            border_width=0,
+            command=self._retry_last,
+        )
+        self.retry_button.pack(side="left", padx=(8, 0))
+        self.progress_card.pack(fill="x", pady=(14, 0))
+        self.progress_card.pack_forget()
+
         self.card = ctk.CTkFrame(
             outer,
             fg_color=SURFACE,
@@ -912,6 +1175,7 @@ class LexiApp:
         self.update_version_label.pack(side="right", padx=(0, 8))
 
         self._bind_drop_zone()
+        self._refresh_progress_panel()
 
     # ---- 状态与结果 -----------------------------------------------------
 
@@ -1084,6 +1348,18 @@ class LexiApp:
 
     def _refresh_buttons(self) -> None:
         if self.busy:
+            if self._job_kind == "update":
+                self.button.configure(state="disabled", text="开始整理新增对话")
+                self.file_button.configure(
+                    state="disabled",
+                    text="提交并编译",
+                    fg_color=SURFACE_HOVER,
+                    hover_color=SURFACE_HOVER,
+                    text_color=DISABLED_TEXT,
+                    text_color_disabled=DISABLED_TEXT,
+                )
+                self.update_button.configure(state="disabled")
+                return
             self.button.configure(
                 state="disabled",
                 text="正在整理…" if self._job_kind == "conversation" else "开始整理新增对话",
@@ -1097,6 +1373,7 @@ class LexiApp:
                 text_color_disabled=DISABLED_TEXT,
             )
             self.update_button.configure(state="disabled")
+            self._refresh_progress_panel()
             return
 
         self.button.configure(state="normal", text="开始整理新增对话")
@@ -1119,14 +1396,22 @@ class LexiApp:
                 text_color_disabled=DISABLED_TEXT,
             )
         self.update_button.configure(state="disabled" if self._update_applied else "normal")
+        self._refresh_progress_panel()
 
     def _start_files(self) -> None:
         if self.busy or not self.dropped_files:
             return
         selected = list(self.dropped_files)
+        self._last_job_kind = "files"
+        self._last_dropped_files = list(selected)
+        self._progress.start("files")
+        self._cancel.reset()
         self._set_busy(True, "files")
         self.status_label.configure(text="正在复制文件到 sources…", text_color=MUTED)
-        threading.Thread(target=self._worker_files, args=(selected,), daemon=True).start()
+        self._worker_thread = threading.Thread(
+            target=self._worker_files, args=(selected,), daemon=True
+        )
+        self._worker_thread.start()
 
     # ---- 按钮交互 -------------------------------------------------------
 
@@ -1145,11 +1430,16 @@ class LexiApp:
     def _start(self) -> None:
         if self.busy:
             return
+        self._last_job_kind = "conversation"
+        self._last_dropped_files = []
+        self._progress.start("conversation")
+        self._cancel.reset()
         self._set_busy(True, "conversation")
         self.status_label.configure(
             text="正在检查并归档新增对话…", text_color=MUTED
         )
-        threading.Thread(target=self._worker, daemon=True).start()
+        self._worker_thread = threading.Thread(target=self._worker, daemon=True)
+        self._worker_thread.start()
 
     # ---- 自更新 ---------------------------------------------------------
 
@@ -1162,15 +1452,19 @@ class LexiApp:
                 text=f"正在下载并安装 v{self._update_available.version}…",
                 text_color=MUTED,
             )
-            threading.Thread(
+            self._worker_thread = threading.Thread(
                 target=self._worker_update_apply,
                 args=(self._update_available,),
                 daemon=True,
-            ).start()
+            )
+            self._worker_thread.start()
             return
         self._set_busy(True, "update")
         self.status_label.configure(text="正在检查更新…", text_color=MUTED)
-        threading.Thread(target=self._worker_update_check, daemon=True).start()
+        self._worker_thread = threading.Thread(
+            target=self._worker_update_check, daemon=True
+        )
+        self._worker_thread.start()
 
     def _worker_update_check(self) -> None:
         try:
@@ -1194,7 +1488,142 @@ class LexiApp:
 
     # ---- 整理流程 -------------------------------------------------------
 
+    def _request_cancel(self) -> None:
+        if self._job_kind not in ("conversation", "files") or not self._progress.running():
+            return
+        self._cancel.request()
+        self._progress.request_cancel()
+        self.progress_phase.configure(text="正在取消并回滚…")
+        self.status_label.configure(text="正在取消整理并恢复任务前状态…", text_color=MUTED)
+        self.cancel_button.configure(state="disabled", text="正在取消…")
+
+    def _retry_last(self) -> None:
+        if self.busy:
+            return
+        if self._last_job_kind == "files" and self._last_dropped_files:
+            self._start_files()
+        else:
+            self._start()
+
+    def _tick_progress(self) -> None:
+        try:
+            self._refresh_progress_panel()
+            if self._progress.running():
+                lexi_jobs.write_job_state(VAULT, self._progress.snapshot())
+        except Exception:
+            pass
+        if self.root.winfo_exists():
+            self.root.after(250, self._tick_progress)
+
+    def _refresh_progress_panel(self) -> None:
+        snap = self._progress.snapshot()
+        active = bool(snap.get("started_at")) and snap.get("status") in ("running", "success", "failed")
+        failure = snap.get("status") == "failed"
+        show = bool(snap.get("started_at")) and (
+            self.busy and self._job_kind in ("conversation", "files") or failure
+        )
+        try:
+            if not show:
+                if self.progress_card.winfo_manager():
+                    self.progress_card.pack_forget()
+                return
+            if not self.progress_card.winfo_manager():
+                # 位于状态标签之后、上次整理卡片之前。
+                self.progress_card.pack(fill="x", pady=(14, 0), before=self.card)
+            is_running = bool(snap.get("status") == "running")
+            phase_label = str(snap.get("phase_label") or "")
+            if snap.get("status") == "success":
+                phase_label = "已通过校验。"
+            elif failure:
+                phase_label = phase_label or "任务失败。"
+            title = "当前任务" if is_running else ("整理失败" if failure else "整理完成")
+            self.progress_title.configure(text=title)
+            self.progress_timer.configure(text=lexi_jobs.format_elapsed(float(snap.get("elapsed") or 0)))
+            self.progress_phase.configure(text=phase_label or "准备中…")
+            bits: list[str] = []
+            if snap.get("model"):
+                bits.append(str(lexi_jobs.display_model(str(snap.get("provider") or ""), str(snap["model"]))))
+            if snap.get("steps"):
+                bits.append(f"{int(snap['steps'])} 轮")
+            if snap.get("tools"):
+                bits.append(f"{int(snap['tools'])} 次工具")
+            usage_text = lexi_jobs.format_usage(snap.get("usage"))
+            if usage_text:
+                bits.append(usage_text)
+            self.progress_meta.configure(text=" · ".join(bits) or "正在启动模型…")
+            self.cancel_button.configure(
+                state="normal" if is_running and not snap.get("cancel_requested") else "disabled",
+                text="正在取消…" if snap.get("cancel_requested") else "取消整理",
+            )
+            self.retry_button.configure(
+                state="normal" if failure and not self.busy else "disabled"
+            )
+        except Exception:
+            pass
+
+    def _job_log_text(self) -> str:
+        snap = self._progress.snapshot()
+        label = "对话整理" if snap.get("kind") == "conversation" else "文件整理"
+        lines = [f"任务：{label}", f"状态：{snap.get('status') or 'idle'}"]
+        if snap.get("model"):
+            lines.append(
+                f"模型：{lexi_jobs.display_model(str(snap.get('provider') or ''), str(snap['model']))}"
+            )
+        events = snap.get("events") or []
+        if events:
+            lines.append("--- 过程 ---")
+            for item in events[-60:]:
+                lines.append(str(item.get("text") or ""))
+        if snap.get("detail"):
+            lines.append(f"--- 结果 ---\n{snap['detail']}")
+        return "\n".join(lines)
+
+    def _history_text(self) -> str:
+        entries = lexi_jobs.read_history(VAULT)
+        if not entries:
+            return (
+                "还没有整理历史。\n\n"
+                "每次整理都会记录阶段、模型、耗时和用量；失败或取消时还会说明回滚结果。"
+            )
+        blocks: list[str] = []
+        for item in reversed(entries[-12:]):
+            status = "成功" if item.get("success") else "未完成/失败"
+            when = format_stamp(item.get("started_at"))
+            title = "对话整理" if item.get("kind") == "conversation" else "文件整理"
+            head = f"{when} · {title} · {status}"
+            meta = []
+            if item.get("model"):
+                meta.append(
+                    lexi_jobs.display_model(
+                        str(item.get("provider") or ""), str(item.get("model"))
+                    )
+                )
+            meta.append(f"耗时 {lexi_jobs.format_elapsed(float(item.get('elapsed') or 0))}")
+            usage = lexi_jobs.format_usage(item.get("usage"))
+            if usage:
+                meta.append(usage)
+            lines = [head, " · ".join(meta)]
+            detail = str(item.get("detail") or item.get("status_text") or "")
+            if detail:
+                lines.append(detail)
+            events = item.get("events") or []
+            if events:
+                lines.append("最近过程：" + "；".join(str(e.get("text") or "") for e in events[-3:]))
+            blocks.append("\n".join(lines))
+        return "\n\n".join(blocks)
+
     def _emit_done(self, success: bool, status: str, report: str, clear_drop: bool = False) -> None:
+        state = "success" if success else "failed"
+        self._progress.finalize(state, status, retryable=not success)
+        snapshot = self._progress.snapshot()
+        lexi_jobs.write_job_state(VAULT, snapshot)
+        try:
+            record = dict(snapshot)
+            record["success"] = bool(success)
+            record["status_text"] = status
+            lexi_jobs.append_history(VAULT, record)
+        except Exception:
+            pass
         self.messages.put(
             (
                 "done",
@@ -1203,9 +1632,40 @@ class LexiApp:
                     "status": status,
                     "report": report,
                     "clear_drop": bool(clear_drop),
+                    "job_kind": self._last_job_kind or self._job_kind,
                 },
             )
         )
+
+    def _begin_snapshot(self, job_id: str) -> lexi_jobs.JobSnapshot | None:
+        snapshot = lexi_jobs.JobSnapshot(VAULT, job_id)
+        try:
+            snapshot.create()
+        except OSError as exc:
+            self._progress.event(f"创建任务前快照失败：{exc}", "warn")
+            return None
+        return snapshot
+
+    def _rollback_after_failure(
+        self, snapshot: lexi_jobs.JobSnapshot | None, reason: str
+    ) -> str:
+        if snapshot is None:
+            return "没有可用的任务前快照，未能自动回滚。"
+        try:
+            outcome = snapshot.restore()
+        except Exception as exc:  # noqa: BLE001
+            return f"自动回滚发生错误：{exc}"
+        errors = outcome.get("errors") or []
+        if errors:
+            return "自动回滚未完成：" + "；".join(str(item) for item in errors)
+        text = ""
+        if outcome.get("removed"):
+            text += f"已移除 {outcome['removed']} 个未完成页面；"
+        if outcome.get("restored"):
+            text += f"已恢复 {outcome['restored']} 个 wiki/状态文件。"
+        if not text:
+            text = "任务前没有可恢复的 wiki/状态文件。"
+        return text + f"（{reason}）"
 
     def _run_headless_and_verify(
         self,
@@ -1213,38 +1673,76 @@ class LexiApp:
         preflight: list[str],
         running_status: str,
         log_header: str = "DSH 最终汇报",
+        *,
+        snapshot: lexi_jobs.JobSnapshot | None = None,
     ) -> tuple[bool, str, str]:
         self.messages.put(("status", running_status))
         if not prompt_file.is_file():
             raise RuntimeError(f"找不到提示词文件：{prompt_file}")
         prompt = prompt_file.read_text(encoding="utf-8")
         compat_start = len(preflight)
-        returncode, stdout, stderr = run_headless(prompt, preflight)
+        self._progress.set(phase="model", phase_label="正在启动 DSH headless…")
+        self._progress.event("已准备来源与提示词，开始调用 DSH", "info")
+        result = run_headless(
+            prompt,
+            preflight,
+            progress=self._progress,
+            cancel=self._cancel,
+            timeout=3600,
+        )
+        returncode, stdout, stderr = int(result.returncode), result.stdout, result.stderr
         compat_notes = preflight[compat_start:]
+        model_name = str(self._progress.snapshot().get("model") or "")
+        if model_name:
+            compat_notes = [f"实际模型：{model_name}"] + compat_notes
 
-        if returncode != 0:
+        if result.cancelled:
+            rollback_note = self._rollback_after_failure(snapshot, "用户取消")
+            report = (
+                "整理已取消。\n\n"
+                f"退出码：{returncode}\n\n"
+                f"--- 回滚 ---\n{rollback_note}\n"
+            )
+            log_path = write_job_log(
+                self._progress.snapshot().get("job_id") or "cancelled",
+                "\n".join(preflight) + f"\n=== 取消（{returncode}） ===\n" + rollback_note,
+            )
+            if log_path:
+                report += f"\n日志：{log_path}"
+            return False, "已取消并回滚。", report
+
+        if result.timed_out or returncode != 0:
             detail = (stderr or "").strip()
             if len(detail) > 2500:
                 detail = detail[-2500:]
-            report = (
-                "整理失败。\n\n"
+            rollback_note = self._rollback_after_failure(
+                snapshot, "整理超时" if result.timed_out else "DSH 返回非零退出码"
+            )
+            report = "整理失败。\n\n" if not result.timed_out else "整理超时。\n\n"
+            report += (
                 f"退出码：{returncode}\n\n"
                 "--- 错误信息 ---\n"
-                f"{detail or '（没有错误输出）'}\n"
+                f"{detail or '（没有错误输出）'}\n\n"
+                "--- 回滚 ---\n"
+                f"{rollback_note}\n"
             )
             hint = dsh_compat.explain_headless_error(stderr or stdout)
             if hint:
                 report += f"\n--- 诊断 ---\n{hint}\n"
             if compat_notes:
                 report += "\n--- DSH 兼容层 ---\n" + "\n".join(compat_notes) + "\n"
-            log_path = write_log(
+            log_path = write_job_log(
+                self._progress.snapshot().get("job_id") or "failed",
                 "\n".join(preflight)
-                + f"\n=== headless 失败（{returncode}） ===\n{detail}\n"
+                + f"\n=== headless 失败（{returncode}） ===\n{detail}\n\n{rollback_note}\n"
             )
             if log_path:
                 report += f"\n日志：{log_path}"
-            return False, "整理失败，请查看详情。", report
+            status = "整理超时，已自动回滚。" if result.timed_out else "整理失败，已自动回滚。"
+            return False, status, report
 
+        self._progress.set(phase="verify", phase_label="正在校验 wiki 与来源台账…")
+        self._progress.event("模型已返回，开始校验 lint 与来源台账", "info")
         post_lint, post_lint_text = lint_snapshot()
         post_new, post_modified = pending_source_counts()
         verified_ok = post_lint == 0 and post_new == 0 and post_modified == 0
@@ -1277,20 +1775,29 @@ class LexiApp:
             + ("lint 通过\n" if post_lint == 0 else post_lint_text + "\n")
             + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
         )
-        log_path = write_log(log_text)
+        log_path = write_job_log(self._progress.snapshot().get("job_id") or "success", log_text)
         if log_path:
             report += f"\n\n日志：{log_path}"
 
+        if not verified_ok:
+            rollback_note = self._rollback_after_failure(snapshot, "模型输出未通过校验")
+            report += "\n\n--- 自动回滚 ---\n" + rollback_note
+            if post_lint != 0:
+                status = "整理返回但 lint 未通过，已自动回滚。"
+            else:
+                status = "整理返回但仍有来源未处理，已自动回滚。"
+            return False, status, report
+
         if verified_ok:
             status = "整理完成，已通过校验。"
-        elif post_lint != 0:
-            status = "整理已返回，但 lint 仍有错误，需要处理。"
-        else:
-            status = "整理已返回，但仍有来源未处理并标记。"
         return verified_ok, status, report
 
     def _worker(self) -> None:
+        job_id = str(self._progress.snapshot().get("job_id") or "")
+        snapshot: lexi_jobs.JobSnapshot | None = None
         try:
+            self._progress.set(phase="archive", phase_label="正在检查并归档新增对话…")
+            self._progress.event("开始检查 DSH 新增对话", "info")
             export_result = dsh_sync.export_new(VAULT)
             new_count, modified_count = pending_source_counts()
             needs_sources = bool(export_result.files) or new_count > 0 or modified_count > 0
@@ -1320,6 +1827,19 @@ class LexiApp:
                 self._emit_done(True, "没有新内容。", text)
                 return
 
+            self._progress.set(
+                phase="snapshot",
+                phase_label="正在创建任务前快照…",
+                source_count=new_count + modified_count,
+                archive_turns=export_result.turn_count,
+            )
+            self._progress.event(
+                f"预检完成：待整理 {new_count + modified_count} 个来源，"
+                f"新归档 {export_result.turn_count} 个轮次",
+                "info",
+            )
+            snapshot = self._begin_snapshot(job_id)
+
             if not needs_sources and needs_lint_fix:
                 running_status = "当前有 lint 错误，正在让 DSH 修复…"
             elif export_result.files:
@@ -1330,23 +1850,32 @@ class LexiApp:
                 running_status = "发现待处理来源；正在让 DSH 继续整理…"
 
             verified_ok, status, report = self._run_headless_and_verify(
-                DSH_PROMPT_FILE, preflight, running_status
+                DSH_PROMPT_FILE, preflight, running_status, snapshot=snapshot
             )
             if verified_ok:
                 status = "对话整理完成，已通过校验。"
+                if snapshot is not None:
+                    snapshot.discard()
             self._emit_done(verified_ok, status, report)
         except subprocess.TimeoutExpired:
-            self._emit_done(False, "整理超时。", "整理超过 60 分钟未结束，已终止。")
+            note = self._rollback_after_failure(snapshot, "整理超时")
+            self._emit_done(False, "整理超时。", f"整理超过 60 分钟未结束，已终止。\n\n--- 回滚 ---\n{note}")
         except Exception as exc:
+            note = self._rollback_after_failure(snapshot, "程序异常")
             detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            log_path = write_log(detail)
+            log_path = write_job_log(job_id or "error", detail + "\n" + note)
             report = f"按钮程序出错：\n\n{exc}\n\n"
+            report += f"--- 自动回滚 ---\n{note}\n\n"
             if log_path:
                 report += f"日志：{log_path}"
-            self._emit_done(False, "程序出错，请查看详情。", report)
+            self._emit_done(False, "程序出错，已尝试自动回滚。", report)
 
     def _worker_files(self, files: list[Path]) -> None:
+        job_id = str(self._progress.snapshot().get("job_id") or "")
+        snapshot: lexi_jobs.JobSnapshot | None = None
         try:
+            self._progress.set(phase="archive", phase_label="正在复制文件到 sources…")
+            self._progress.event(f"开始提交 {len(files)} 个文件", "info")
             self.messages.put(("status", "正在复制文件到 sources…"))
             copy_result = copy_files_to_sources(files)
             preflight = [
@@ -1417,6 +1946,17 @@ class LexiApp:
                 self._emit_done(True, "文件已在 sources 中。", text, clear_drop=True)
                 return
 
+            self._progress.set(
+                phase="snapshot",
+                phase_label="正在创建任务前快照…",
+                source_count=new_count + modified_count,
+            )
+            self._progress.event(
+                f"已复制 {len(copy_result.copied)} 个来源，待整理 {new_count + modified_count} 个来源",
+                "info",
+            )
+            snapshot = self._begin_snapshot(job_id)
+
             if copy_result.copied:
                 running_status = (
                     f"已复制 {len(copy_result.copied)} 个文件；正在整理新来源…"
@@ -1431,9 +1971,12 @@ class LexiApp:
                 preflight,
                 running_status,
                 log_header="文件整理最终汇报",
+                snapshot=snapshot,
             )
             if verified_ok:
                 status = "文件整理完成，已通过校验。"
+                if snapshot is not None:
+                    snapshot.discard()
             self._emit_done(
                 verified_ok,
                 status,
@@ -1441,14 +1984,17 @@ class LexiApp:
                 clear_drop=verified_ok,
             )
         except subprocess.TimeoutExpired:
-            self._emit_done(False, "整理超时。", "整理超过 60 分钟未结束，已终止。")
+            note = self._rollback_after_failure(snapshot, "整理超时")
+            self._emit_done(False, "整理超时。", f"整理超过 60 分钟未结束，已终止。\n\n--- 回滚 ---\n{note}")
         except Exception as exc:
+            note = self._rollback_after_failure(snapshot, "程序异常")
             detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            log_path = write_log(detail)
+            log_path = write_job_log(job_id or "error", detail + "\n" + note)
             report = f"按钮程序出错：\n\n{exc}\n\n"
+            report += f"--- 自动回滚 ---\n{note}\n\n"
             if log_path:
                 report += f"日志：{log_path}"
-            self._emit_done(False, "程序出错，请查看详情。", report)
+            self._emit_done(False, "程序出错，已尝试自动回滚。", report)
 
     def _poll_messages(self) -> None:
         try:
@@ -1462,6 +2008,9 @@ class LexiApp:
                     status = str(data.get("status") or "")
                     report = str(data.get("report") or "")
                     clear_drop = bool(data.get("clear_drop"))
+                    job_kind = str(data.get("job_kind") or self._job_kind or "conversation")
+                    self._last_job_kind = job_kind
+                    self._details_job_id = str(self._progress.snapshot().get("job_id") or "")
                     self._set_busy(False)
                     self.status_label.configure(
                         text="就绪。" if success else status,
@@ -1470,8 +2019,10 @@ class LexiApp:
                     self._record_last_run(success, status, report)
                     if clear_drop:
                         self._clear_drop()
-                    else:
+                    elif success:
                         self._refresh_buttons()
+                    if success:
+                        self._refresh_progress_panel()
                     self._update_info()
                 elif kind == "update_checked":
                     info = payload if isinstance(payload, lexi_update.UpdateInfo) else None
@@ -1524,9 +2075,14 @@ class LexiApp:
 
     # ---- 详情窗口 -------------------------------------------------------
 
-    def _show_details(self) -> None:
-        if not self.last_report:
+    def _show_details(self, mode: str = "report") -> None:
+        if mode == "job" and not self._progress.snapshot().get("started_at"):
+            mode = "report"
+        if mode == "history" and not lexi_jobs.read_history(VAULT):
+            mode = "report"
+        if not self.last_report and mode == "report":
             return
+        self._details_mode = mode
         if self.details_window is not None and self.details_window.winfo_exists():
             self._refresh_details()
             self.details_window.lift()
@@ -1583,6 +2139,24 @@ class LexiApp:
 
         bottom = ctk.CTkFrame(outer, fg_color=BG, corner_radius=0)
         bottom.pack(fill="x")
+        for label, target_mode in (
+            ("汇报", "report"),
+            ("任务日志", "job"),
+            ("历史", "history"),
+        ):
+            ctk.CTkButton(
+                bottom,
+                text=label,
+                font=ctk.CTkFont(family=FONT_UI, size=11),
+                fg_color="transparent",
+                hover_color=SURFACE_HOVER,
+                text_color=TEXT,
+                corner_radius=16,
+                height=34,
+                width=68,
+                border_width=0,
+                command=lambda value=target_mode: self._show_details(value),
+            ).pack(side="left", padx=(0, 4))
         ctk.CTkButton(
             bottom,
             text="复制",
@@ -1594,7 +2168,7 @@ class LexiApp:
             height=34,
             width=76,
             border_width=0,
-            command=self._copy_report,
+            command=self._copy_details,
         ).pack(side="left")
         ctk.CTkButton(
             bottom,
@@ -1627,18 +2201,30 @@ class LexiApp:
                 return
             self.details_text.configure(state="normal")
             self.details_text.delete("1.0", "end")
-            self.details_text.insert("1.0", self.last_report or "")
+            if self._details_mode == "job":
+                content = self._job_log_text()
+            elif self._details_mode == "history":
+                content = self._history_text()
+            else:
+                content = self.last_report or ""
+            self.details_text.insert("1.0", content)
             self.details_text.configure(state="disabled")
             self.details_text.see("1.0")
         except Exception:
             pass
 
     def _copy_report(self) -> None:
-        if not self.last_report:
+        self._copy_details()
+
+    def _copy_details(self) -> None:
+        text = self._job_log_text() if self._details_mode == "job" else (
+            self._history_text() if self._details_mode == "history" else self.last_report
+        )
+        if not text:
             return
         try:
             self.root.clipboard_clear()
-            self.root.clipboard_append(self.last_report)
+            self.root.clipboard_append(text)
         except Exception:
             pass
 
@@ -1663,14 +2249,23 @@ class LexiApp:
                     "Lexi 正在检查或安装更新。现在关闭可能中断更新；"
                     "如果已经开始替换文件，旧 tools 仍保留在更新备份中。\n\n确定关闭吗？"
                 )
-            else:
+            elif self._job_kind in ("conversation", "files"):
                 title = "仍在整理"
                 detail = (
-                    "Lexi 仍在后台整理。现在关闭窗口会中断等待，"
-                    "但已写入的来源文件不会丢失。\n\n确定关闭吗？"
+                    "Lexi 仍在整理。关闭窗口会取消当前任务，并把 wiki 与来源台账回滚到任务开始前；"
+                    "已新增到 sources 的原始文件不会删除。\n\n确定取消并关闭吗？"
                 )
+            else:
+                title = "仍在处理"
+                detail = "Lexi 仍在处理任务。现在关闭窗口会中断当前操作。\n\n确定关闭吗？"
             if not messagebox.askyesno(title, detail, parent=self.root):
                 return
+            if self._job_kind in ("conversation", "files"):
+                self._cancel.request()
+                self._progress.request_cancel()
+                worker = getattr(self, "_worker_thread", None)
+                if worker is not None and worker.is_alive():
+                    worker.join(timeout=12)
         self._close_details()
         self.root.destroy()
 

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.4.0"
 REPOSITORY = "xiaohan-svg/llmwiki-lexi"
 RELEASES_API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{REPOSITORY}/releases"
@@ -304,7 +304,13 @@ def extract_update_zip(
         raise UpdateError("更新包缺少 VERSION 文件，已取消。")
     if expected_version and version != expected_version:
         raise UpdateError("更新包版本与 Release 不一致，已取消。")
-    required = ("lexi_update.py", "dsh_wiki_button.py", "dsh_compat.py", "doctor.py")
+    required = (
+        "lexi_update.py",
+        "dsh_wiki_button.py",
+        "dsh_compat.py",
+        "doctor.py",
+        "lexi_jobs.py",
+    )
     missing = [name for name in required if not (staging_root / name).is_file()]
     if missing or copied == 0:
         raise UpdateError("更新包不完整，缺少：" + "、".join(missing or ["tools"]))

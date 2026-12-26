@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
 
-当前包版本：**0.3.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.4.0**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.3.1.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.4.0.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
 
 ## 前提
 
@@ -71,6 +71,15 @@ Lexi 0.3.0 起，窗口右下角有 `检查更新`：
 ```
 
 0.2.2 及更早的库需要按旧方式手动更新一次到 0.3.1；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
+
+## 整理任务可观测与回滚
+
+Lexi 0.3.1 起可查看整理过程，并支持取消和自动回滚；0.4.0 起界面新增“当前任务”卡片与“重试上一次”：
+
+1. 开始整理后，卡片会显示当前阶段、模型/provider、耗时、思考轮数、工具调用次数和已上报 token 用量；点击“查看详情”可切换“任务日志”和“历史”。
+2. 点击“取消整理”会终止 DSH headless 进程树，并自动把 `wiki/`、`state.json`、`dsh_state.json` 和 `lexi_last_run.json` 恢复到任务开始前的快照。
+3. 整理失败、超时、或者返回后没有通过 lint / 来源台账校验时，也会自动回滚；`sources/` 中新加入的原始文件保留，不会被删除。
+4. 失败后可点击“重试上一次”；最近 30 次任务摘要保存在 `.llmwiki/job_history.jsonl`。
 
 ## 自检
 
