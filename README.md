@@ -70,7 +70,7 @@ Lexi 0.3.0 起，窗口右下角有 `检查更新`：
 .\.llmwiki\venv\Scripts\python.exe tools\lexi_update.py --apply
 ```
 
-0.2.2 及更早的库需要按旧方式手动更新一次到 0.3.0；之后就可以在 Lexi 内一键更新。
+0.2.2 及更早的库需要按旧方式手动更新一次到 0.3.1；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
 
 ## 自检
 
