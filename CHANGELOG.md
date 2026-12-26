@@ -2,6 +2,14 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.4.1 — 2026-12-27
+
+### Fixed
+
+- `active_job.json` 现在由 Lexi 在任务开始前写入、每 250ms 更新心跳、完成后立即清除；旧进程异常退出留下的标记超过 60 秒会被自动忽略，不会阻塞新任务。
+- `job_history.jsonl` 改为上下文管理器写入，消除 Windows 上未关闭文件句柄导致的 ResourceWarning。
+- 补充任务快照边界、工具阶段翻译、任务心跳和历史写入的回归测试。
+
 ## 0.4.0 — 2026-12-26
 
 ### Added
@@ -21,19 +29,20 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.3.1）
+## 升级指南（0.2.2 及更早 → 0.4.1）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.3.1；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.4.1；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.3.1.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.3.1`，不要复用旧 0.2.x 安装包。
-4. 打开解压目录的 `payload\tools\`，把这四个文件复制到现有库的 `tools\`，选择“替换目标中的文件”：
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.4.1.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.4.1`，不要复用旧 0.2.x 安装包。
+4. 打开解压目录的 `payload\tools\`，把这五个文件复制到现有库的 `tools\`，选择“替换目标中的文件”：
    - `lexi_update.py`
    - `dsh_wiki_button.py`
    - `dsh_compat.py`
    - `doctor.py`
-5. 重新双击桌面上的 Lexi 快捷方式。右下角应显示 `v0.3.1` 和 `检查更新`。
+   - `lexi_jobs.py`（新增）
+5. 重新双击桌面上的 Lexi 快捷方式。右下角应显示 `v0.4.1` 和 `检查更新`。
 6. 之后的版本：点 `检查更新`；如果有新版，按钮会显示 `更新到 vX.Y.Z`，再点一次才会下载并安装，完成提示后重启 Lexi。
 
 例如库在 `C:\Users\chily\Documents\LLMWiki`：
@@ -43,6 +52,7 @@ copy /Y "<解压目录>\payload\tools\lexi_update.py" "C:\Users\chily\Documents\
 copy /Y "<解压目录>\payload\tools\dsh_wiki_button.py" "C:\Users\chily\Documents\LLMWiki\tools\"
 copy /Y "<解压目录>\payload\tools\dsh_compat.py" "C:\Users\chily\Documents\LLMWiki\tools\"
 copy /Y "<解压目录>\payload\tools\doctor.py" "C:\Users\chily\Documents\LLMWiki\tools\"
+copy /Y "<解压目录>\payload\tools\lexi_jobs.py" "C:\Users\chily\Documents\LLMWiki\tools\"
 ```
 
 注意事项：
@@ -51,7 +61,7 @@ copy /Y "<解压目录>\payload\tools\doctor.py" "C:\Users\chily\Documents\LLMWi
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0 及更新用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.4.0`，重启即可。
+- **0.3.0 及更新用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.4.1`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

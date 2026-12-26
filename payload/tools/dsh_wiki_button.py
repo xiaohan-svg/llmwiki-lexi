@@ -1406,6 +1406,7 @@ class LexiApp:
         self._last_dropped_files = list(selected)
         self._progress.start("files")
         self._cancel.reset()
+        lexi_jobs.write_active_job(VAULT, self._progress.snapshot())
         self._set_busy(True, "files")
         self.status_label.configure(text="正在复制文件到 sources…", text_color=MUTED)
         self._worker_thread = threading.Thread(
@@ -1434,6 +1435,7 @@ class LexiApp:
         self._last_dropped_files = []
         self._progress.start("conversation")
         self._cancel.reset()
+        lexi_jobs.write_active_job(VAULT, self._progress.snapshot())
         self._set_busy(True, "conversation")
         self.status_label.configure(
             text="正在检查并归档新增对话…", text_color=MUTED
@@ -1509,7 +1511,9 @@ class LexiApp:
         try:
             self._refresh_progress_panel()
             if self._progress.running():
-                lexi_jobs.write_job_state(VAULT, self._progress.snapshot())
+                current = self._progress.snapshot()
+                lexi_jobs.write_job_state(VAULT, current)
+                lexi_jobs.write_active_job(VAULT, current)
         except Exception:
             pass
         if self.root.winfo_exists():
@@ -1617,6 +1621,7 @@ class LexiApp:
         self._progress.finalize(state, status, retryable=not success)
         snapshot = self._progress.snapshot()
         lexi_jobs.write_job_state(VAULT, snapshot)
+        lexi_jobs.write_active_job(VAULT, None)
         try:
             record = dict(snapshot)
             record["success"] = bool(success)

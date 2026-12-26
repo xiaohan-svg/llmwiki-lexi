@@ -418,7 +418,8 @@ def append_history(vault: Path, record: dict) -> None:
         path = Path(vault) / ".llmwiki" / JOB_HISTORY_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         entry = json.dumps(record, ensure_ascii=False)
-        path.open("a", encoding="utf-8").write(entry + "\n")
+        with path.open("a", encoding="utf-8") as history_file:
+            history_file.write(entry + "\n")
         # 只保留最近 MAX_HISTORY 条
         lines = path.read_text(encoding="utf-8").splitlines()
         if len(lines) > MAX_HISTORY:
@@ -454,6 +455,36 @@ def read_job_state(vault: Path) -> dict | None:
 def write_job_state(vault: Path, data: dict) -> None:
     try:
         _atomic_json(Path(vault) / ".llmwiki" / JOB_STATE_FILE, data)
+    except OSError:
+        pass
+
+
+def read_active_job(vault: Path) -> dict | None:
+    """读取界面进程记录的正在运行任务；损坏或过期标记返回 None。"""
+    path = Path(vault) / ".llmwiki" / ACTIVE_JOB_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("status") != "running":
+        return None
+    # UI 每 250ms 刷新 started_at；超过 60 秒没有心跳视为进程异常退出后的旧标记。
+    heartbeat = data.get("heartbeat_at")
+    if isinstance(heartbeat, (int, float)) and _now() - float(heartbeat) > 60:
+        return None
+    return data
+
+
+def write_active_job(vault: Path, data: dict | None) -> None:
+    """写入或清除当前任务标记；任何写异常都不应中断界面。"""
+    path = Path(vault) / ".llmwiki" / ACTIVE_JOB_FILE
+    try:
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            enriched = dict(data)
+            enriched["heartbeat_at"] = _now()
+            _atomic_json(path, enriched)
     except OSError:
         pass
 
