@@ -27,7 +27,7 @@ from pathlib import Path
 
 import dsh_compat
 
-DOCTOR_VERSION = "0.3.0"
+DOCTOR_VERSION = "0.3.1"
 DEFAULT_HEADLESS_PROFILE = "headless"
 ACCOUNT_RECORD = "deepseek-account-platform/default"
 DSH_APP_NAME = "DeepSeek Harness.exe"

@@ -26,6 +26,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 REPOSITORY = "xiaohan-svg/llmwiki-lexi"
 RELEASES_API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{REPOSITORY}/releases"
@@ -66,24 +67,34 @@ def _version_tuple(value: str) -> tuple[int, int, int]:
 
 
 def _http_json(url: str, timeout: int = 20) -> dict:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": USER_AGENT,
-        },
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(5 * 1024 * 1024)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise UpdateError("GitHub 上还没有可用的 Release。") from exc
-        if exc.code in (403, 429):
-            raise UpdateError("GitHub API 暂时被限流，请稍后再试。") from exc
-        raise UpdateError(f"GitHub API 返回 HTTP {exc.code}。") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise UpdateError(f"无法连接 GitHub：{exc}") from exc
+    raw = b""
+    last_error: Exception | None = None
+    for attempt in range(3):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": USER_AGENT,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read(5 * 1024 * 1024)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise UpdateError("GitHub 上还没有可用的 Release。") from exc
+            if exc.code in (403, 429):
+                raise UpdateError("GitHub API 暂时被限流，请稍后再试。") from exc
+            if exc.code < 500:
+                raise UpdateError(f"GitHub API 返回 HTTP {exc.code}。") from exc
+            last_error = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = exc
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    else:
+        raise UpdateError(f"无法连接 GitHub（已重试 3 次）：{last_error}") from last_error
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -167,45 +178,64 @@ def download_update(
     destination.mkdir(parents=True, exist_ok=True)
     target = destination / info.asset_name
     partial = target.with_name(target.name + ".part")
-    request = urllib.request.Request(
-        info.download_url,
-        headers={"User-Agent": USER_AGENT},
-    )
     digest = hashlib.sha256()
     received = 0
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            total_header = response.headers.get("Content-Length")
+    last_error: Exception | None = None
+    for attempt in range(3):
+        digest = hashlib.sha256()
+        received = 0
+        request = urllib.request.Request(
+            info.download_url,
+            headers={"User-Agent": USER_AGENT},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                total_header = response.headers.get("Content-Length")
+                try:
+                    total = int(total_header) if total_header else info.size
+                except (TypeError, ValueError):
+                    total = info.size
+                if total and total > MAX_DOWNLOAD_BYTES:
+                    raise UpdateError("更新包下载大小超过限制，已取消。")
+                with partial.open("wb") as handle:
+                    while True:
+                        chunk = response.read(64 * 1024)
+                        if not chunk:
+                            break
+                        received += len(chunk)
+                        if received > MAX_DOWNLOAD_BYTES:
+                            raise UpdateError("更新包超过大小限制，已取消。")
+                        handle.write(chunk)
+                        digest.update(chunk)
+                        if progress and total:
+                            progress(min(100, int(received * 100 / total)))
+            break
+        except UpdateError:
             try:
-                total = int(total_header) if total_header else info.size
-            except (TypeError, ValueError):
-                total = info.size
-            if total and total > MAX_DOWNLOAD_BYTES:
-                raise UpdateError("更新包下载大小超过限制，已取消。")
-            with partial.open("wb") as handle:
-                while True:
-                    chunk = response.read(64 * 1024)
-                    if not chunk:
-                        break
-                    received += len(chunk)
-                    if received > MAX_DOWNLOAD_BYTES:
-                        raise UpdateError("更新包超过大小限制，已取消。")
-                    handle.write(chunk)
-                    digest.update(chunk)
-                    if progress and total:
-                        progress(min(100, int(received * 100 / total)))
-    except UpdateError:
-        try:
-            partial.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        try:
-            partial.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise UpdateError(f"下载更新包失败：{exc}") from exc
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        except urllib.error.HTTPError as exc:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if exc.code in (403, 429):
+                raise UpdateError("下载更新包被限流，请稍后再试。") from exc
+            if exc.code < 500:
+                raise UpdateError(f"下载更新包失败：HTTP {exc.code}。") from exc
+            last_error = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+            last_error = exc
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    else:
+        raise UpdateError(f"下载更新包失败（已重试 3 次）：{last_error}") from last_error
     actual = digest.hexdigest()
     if actual != info.digest:
         try:

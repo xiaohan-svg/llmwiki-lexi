@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
 
-当前包版本：**0.3.0**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.3.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.3.0.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.3.1.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
 
 ## 前提
 

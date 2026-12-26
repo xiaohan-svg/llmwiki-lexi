@@ -4,6 +4,7 @@ import hashlib
 import sys
 import tempfile
 import unittest
+import urllib.request
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -109,6 +110,36 @@ class UpdateMetadataTests(unittest.TestCase):
             bad = lexi_update.UpdateInfo(**{**good.__dict__, "digest": "0" * 64})
             with self.assertRaises(lexi_update.UpdateError):
                 lexi_update.download_update(bad, root / "bad")
+
+    def test_download_retries_after_transient_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.bin"
+            source.write_bytes(b"tiny update zip payload")
+            good = lexi_update.UpdateInfo(
+                version="9.9.9",
+                tag="v9.9.9",
+                asset_name="llmwiki-mvp-9.9.9.zip",
+                download_url=source.as_uri(),
+                digest=hashlib.sha256(source.read_bytes()).hexdigest(),
+                size=source.stat().st_size,
+                release_url="https://example.invalid/release",
+            )
+            real_urlopen = urllib.request.urlopen
+            calls = {"count": 0}
+
+            def flaky_urlopen(*args, **kwargs):
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    raise ConnectionResetError(10054, "simulated reset")
+                return real_urlopen(*args, **kwargs)
+
+            with mock.patch.object(
+                lexi_update.urllib.request, "urlopen", side_effect=flaky_urlopen
+            ), mock.patch.object(lexi_update.time, "sleep"):
+                downloaded = lexi_update.download_update(good, root / "download")
+            self.assertEqual(calls["count"], 2)
+            self.assertEqual(downloaded.read_bytes(), source.read_bytes())
 
 
 class ApplyUpdateTests(unittest.TestCase):
