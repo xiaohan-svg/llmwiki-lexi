@@ -93,6 +93,8 @@ class JobProgress:
             "detail": "",
             "model": "",
             "provider": "",
+            "model_label": "",
+            "reasoning_effort": "",
             "started_at": 0.0,
             "finished_at": 0.0,
             "steps": 0,
@@ -103,6 +105,8 @@ class JobProgress:
             "cancel_requested": False,
             "source_count": 0,
             "archive_turns": 0,
+            "attempt": 1,
+            "max_attempts": 3,
         }
 
     def start(self, kind: str, model: str = "", provider: str = "") -> str:
@@ -119,6 +123,8 @@ class JobProgress:
                 "detail": "",
                 "model": model,
                 "provider": provider,
+                "model_label": "",
+                "reasoning_effort": "",
                 "started_at": _now(),
                 "finished_at": 0.0,
                 "steps": 0,
@@ -129,6 +135,8 @@ class JobProgress:
                 "cancel_requested": False,
                 "source_count": 0,
                 "archive_turns": 0,
+                "attempt": 1,
+                "max_attempts": 3,
             }
             return job_id
 
@@ -147,6 +155,7 @@ class JobProgress:
             self._data["events"] = []
             self._data["retryable"] = False
             self._data["cancel_requested"] = False
+            self._data["attempt"] = 1
 
     def set(
         self,
@@ -158,6 +167,10 @@ class JobProgress:
         provider: str | None = None,
         source_count: int | None = None,
         archive_turns: int | None = None,
+        model_label: str | None = None,
+        reasoning_effort: str | None = None,
+        attempt: int | None = None,
+        max_attempts: int | None = None,
     ) -> None:
         with self._lock:
             if phase is not None:
@@ -174,6 +187,14 @@ class JobProgress:
                 self._data["source_count"] = int(source_count)
             if archive_turns is not None:
                 self._data["archive_turns"] = int(archive_turns)
+            if model_label is not None:
+                self._data["model_label"] = model_label
+            if reasoning_effort is not None:
+                self._data["reasoning_effort"] = reasoning_effort
+            if attempt is not None:
+                self._data["attempt"] = int(attempt)
+            if max_attempts is not None:
+                self._data["max_attempts"] = int(max_attempts)
 
     def event(self, text: str, kind: str = "info") -> None:
         text = str(text).strip()

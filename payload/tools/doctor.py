@@ -27,7 +27,7 @@ from pathlib import Path
 
 import dsh_compat
 
-DOCTOR_VERSION = "0.4.1"
+DOCTOR_VERSION = "0.5.0"
 DEFAULT_HEADLESS_PROFILE = "headless"
 ACCOUNT_RECORD = "deepseek-account-platform/default"
 DSH_APP_NAME = "DeepSeek Harness.exe"
@@ -307,7 +307,30 @@ def read_profile_name(vault: Path) -> tuple[str, bool, bool]:
         value = value.strip()
         if value and all(ch.isalnum() or ch in "-_." for ch in value):
             return value, True, True
+    # 0.5.0 起 lexi_config.json 还可以只保存 model_selection；未写 profile 时使用默认值。
+    if isinstance(data.get("model_selection"), dict):
+        return DEFAULT_HEADLESS_PROFILE, True, True
     return DEFAULT_HEADLESS_PROFILE, True, False
+
+
+def read_lexi_model_selection(vault: Path) -> dict[str, str]:
+    """读取 Lexi 手动选择的整理模型（只含标识，不含任何凭据）。"""
+    data = read_json(vault / ".llmwiki" / "lexi_config.json", None)
+    if not isinstance(data, dict):
+        return {}
+    selection = data.get("model_selection")
+    if not isinstance(selection, dict):
+        return {}
+    provider = str(selection.get("provider") or "").strip()
+    model = str(selection.get("model") or "").strip()
+    if not provider or not model:
+        return {}
+    return {
+        "provider": provider,
+        "model": model,
+        "reasoningEffort": str(selection.get("reasoning_effort") or "").strip(),
+        "name": str(selection.get("name") or model),
+    }
 
 
 def credential_records(text: str) -> dict[str, str]:
@@ -646,6 +669,25 @@ def run_checks(args: argparse.Namespace) -> int:
     headless_model = ""
     headless_profile_ok = False
     compat_overlay = ""
+    lexi_model_selection = read_lexi_model_selection(vault) if vault_exists else {}
+    if lexi_model_selection:
+        report.add(
+            "PASS",
+            "Lexi 整理模型",
+            f"已手动选择 {lexi_model_selection['provider']} / {lexi_model_selection['model']}"
+            + (
+                f"（思考档位 {lexi_model_selection['reasoningEffort']}）"
+                if lexi_model_selection.get("reasoningEffort")
+                else ""
+            )
+            + "；运行时覆盖，重启沿用。",
+        )
+    elif vault_exists:
+        report.add(
+            "INFO",
+            "Lexi 整理模型",
+            "还没有在 Lexi 中选择整理模型；首次开始整理前需要选择一次。",
+        )
     if dsh_cli is not None:
         profile_dir = dsh_home / "profiles" / profile
         needed = ["package.json", "cordis.yml", "cordis.patch.yml"]
@@ -732,7 +774,11 @@ def run_checks(args: argparse.Namespace) -> int:
                 else:
                     report.add("PASS", "headless 存储认证", "当前组合没有禁用存储凭据 / 账号认证插件。")
 
-                selected_provider = desktop_provider or headless_provider
+                selected_provider = (
+                    lexi_model_selection.get("provider", "")
+                    or desktop_provider
+                    or headless_provider
+                )
                 builtin_provider = selected_provider in (
                     "deepseek-account",
                     "deepseek-official",
@@ -789,7 +835,9 @@ def run_checks(args: argparse.Namespace) -> int:
 
                 if compat_version >= 2:
                     compat_overlay = dsh_compat.compat_overlay_text(
-                        dump.stdout, desktop_patch_text
+                        dump.stdout,
+                        desktop_patch_text,
+                        model_override=lexi_model_selection or None,
                     )
                 elif compat_version >= 1:
                     # 0.2.1 的 Lexi 只恢复认证，不继承 provider 配置。
@@ -797,7 +845,15 @@ def run_checks(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001
             report.add("WARN", "DSH headless profile 加载", f"无法执行 dump-config：{exc}")
 
-    if desktop_provider and headless_provider:
+    if lexi_model_selection:
+        report.add(
+            "PASS",
+            "Lexi 模型覆盖",
+            "Lexi 会通过运行时 overlay 使用已选模型 "
+            f"{lexi_model_selection['provider']} / {lexi_model_selection['model']}，"
+            "不需要与桌面端当前默认相同。",
+        )
+    elif desktop_provider and headless_provider:
         if mirrors_desktop_model:
             report.add(
                 "PASS",
@@ -824,7 +880,11 @@ def run_checks(args: argparse.Namespace) -> int:
         else:
             report.add("PASS", "桌面端与 Lexi provider 一致", "provider / model 一致。")
 
-    active_provider = headless_provider or desktop_provider
+    active_provider = (
+        lexi_model_selection.get("provider", "")
+        or headless_provider
+        or desktop_provider
+    )
     if active_provider in ("deepseek-account",):
         if account_grant_present(dsh_home):
             report.add(

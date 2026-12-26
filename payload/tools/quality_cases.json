@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "description": "Lexi 的轻量知识质量回归集。全部是合成的公开测试资料，不含个人内容。只检查结构性和可机械验证的事项；语义质量仍由人工/评审模型复核。",
+  "cases": [
+    {
+      "id": "single_fact_zh",
+      "title": "单一来源的事实与引用",
+      "level": "light",
+      "sources": [
+        {
+          "name": "水的沸点.md",
+          "text": "在标准大气压下，纯水的沸点是 100 摄氏度。这个数值随气压降低而降低。"
+        }
+      ],
+      "must_include": ["水", "标准大气压", "100"],
+      "must_not_include": ["绝对零度"],
+      "min_citations": 1,
+      "min_pages": 1
+    },
+    {
+      "id": "two_entities_links",
+      "title": "两个实体的区分与互链",
+      "level": "light",
+      "sources": [
+        {
+          "name": "桥梁笔记.md",
+          "text": "斜拉桥用斜向缆索把桥面连接到桥塔；悬索桥的主缆是悬在两个桥塔之间的抛物线形曲线。前者常见于中等跨度，后者常用于更大跨度。"
+        }
+      ],
+      "must_include": ["斜拉桥", "悬索桥", "桥塔"],
+      "must_not_include": ["斜拉桥就是悬索桥"],
+      "min_citations": 1,
+      "min_pages": 2
+    },
+    {
+      "id": "contradiction_kept",
+      "title": "冲突来源并存，不静默合并",
+      "level": "medium",
+      "sources": [
+        {
+          "name": "甲组报告.md",
+          "text": "甲组在 2024 年的测量中得到的转化率是 82%。他们没有说明误差范围。"
+        },
+        {
+          "name": "乙组报告.md",
+          "text": "乙组在 2024 年使用不同催化剂得到的转化率是 76%。报告没有与甲组比较。"
+        }
+      ],
+      "must_include": ["82", "76", "催化"],
+      "must_not_include": ["结论完全一致"],
+      "min_citations": 2,
+      "min_pages": 1
+    },
+    {
+      "id": "multiple_citations",
+      "title": "多来源事实必须分别给脚注",
+      "level": "medium",
+      "sources": [
+        {
+          "name": "A纸.md",
+          "text": "甲城市的年平均降水量约 1200 毫米，主要雨季在六月至八月。"
+        },
+        {
+          "name": "B纸.md",
+          "text": "乙城市的年平均降水量约 600 毫米，雨季在十二月至二月。"
+        }
+      ],
+      "must_include": ["1200", "600", "甲城市", "乙城市"],
+      "must_not_include": ["两城市完全相同"],
+      "min_citations": 2,
+      "min_pages": 1
+    },
+    {
+      "id": "definition_and_scope",
+      "title": "定义与适用边界",
+      "level": "medium",
+      "sources": [
+        {
+          "name": "缓存笔记.md",
+          "text": "缓存是把计算结果暂存起来以便重复使用的技术。缓存可能过期，所以不能把缓存命中当作事实仍然正确的证明；对于时间敏感的数据必须重新核验。"
+        }
+      ],
+      "must_include": ["缓存", "过期", "重新核验"],
+      "must_not_include": ["缓存永远正确"],
+      "min_citations": 1,
+      "min_pages": 1
+    },
+    {
+      "id": "missing_information_not_invented",
+      "title": "来源未提供就说明不知道",
+      "level": "light",
+      "sources": [
+        {
+          "name": "未完成实验.md",
+          "text": "这个实验在 2025 年春季开始，但记录到此为止，没有给出最终结果或样本量。"
+        }
+      ],
+      "must_include": ["2025", "没有", "结果"],
+      "must_not_include": ["样本量为 200"],
+      "min_citations": 1,
+      "min_pages": 1
+    }
+  ]
+}

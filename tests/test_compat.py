@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -125,6 +127,44 @@ class CompatibilityOverlayTests(unittest.TestCase):
             dsh_compat.provider_inheritance_overlay_text("", DISABLED_AUTH_DUMP), ""
         )
 
+    def test_model_override_replaces_desktop_default_but_keeps_providers(self) -> None:
+        overlay = dsh_compat.compat_overlay_text(
+            DISABLED_AUTH_DUMP,
+            DESKTOP_PATCH,
+            model_override={
+                "provider": "qwen-token-plan-individual-cn",
+                "model": "qwen3.8-flash",
+                "reasoningEffort": "medium",
+            },
+        )
+        self.assertIn('provider: "qwen-token-plan-individual-cn"', overlay)
+        self.assertIn('model: "qwen3.8-flash"', overlay)
+        self.assertIn('reasoningEffort: "medium"', overlay)
+        self.assertNotIn("provider: qwen-token-plan-cn", overlay)
+        self.assertIn("my-custom", overlay)
+        self.assertEqual(overlay.count("- id: agent-default-model"), 1)
+
+    def test_model_override_without_desktop_patch_still_works(self) -> None:
+        overlay = dsh_compat.compat_overlay_text(
+            DISABLED_AUTH_DUMP,
+            "",
+            model_override={"provider": "deepseek-account", "model": "deepseek-flash"},
+        )
+        self.assertIn("- id: agent-default-model", overlay)
+        self.assertIn('provider: "deepseek-account"', overlay)
+        self.assertIn('model: "deepseek-flash"', overlay)
+        self.assertNotIn("reasoningEffort", overlay)
+
+    def test_model_override_rejects_newlines(self) -> None:
+        overlay = dsh_compat.compat_overlay_text(
+            DISABLED_AUTH_DUMP,
+            DESKTOP_PATCH,
+            model_override={"provider": "bad\nvalue", "model": "m"},
+        )
+        # Invalid override is ignored, desktop default still inherited.
+        self.assertIn("provider: qwen-token-plan-cn", overlay)
+        self.assertNotIn("bad", overlay)
+
     def test_no_adapter_error_explains_provider_config_inheritance(self) -> None:
         hint = dsh_compat.explain_headless_error(
             'dsh: NO_ADAPTER: no adapter registered for provider "qwen-token-plan-cn"'
@@ -134,6 +174,33 @@ class CompatibilityOverlayTests(unittest.TestCase):
 
     def test_doctor_understands_compat_versions(self) -> None:
         self.assertEqual(lexi_doctor.lexi_compat_version(ROOT / "payload"), 2)
+
+    def test_doctor_reads_model_selection_without_profile_field(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary)
+            (vault / ".llmwiki").mkdir()
+            (vault / ".llmwiki" / "lexi_config.json").write_text(
+                json.dumps(
+                    {
+                        "model_selection": {
+                            "provider": "qwen-token-plan-individual-cn",
+                            "model": "deepseek-v4.1-flash",
+                            "reasoning_effort": "high",
+                            "name": "DeepSeek V4.1 Flash",
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            profile, exists, valid = lexi_doctor.read_profile_name(vault)
+            self.assertEqual(profile, "headless")
+            self.assertTrue(exists)
+            self.assertTrue(valid)
+            selection = lexi_doctor.read_lexi_model_selection(vault)
+            self.assertEqual(selection["provider"], "qwen-token-plan-individual-cn")
+            self.assertEqual(selection["model"], "deepseek-v4.1-flash")
+            self.assertEqual(selection["reasoningEffort"], "high")
 
 
 class VersionSyncTests(unittest.TestCase):

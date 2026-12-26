@@ -14,6 +14,9 @@
 - `job_history.jsonl`：最近 30 次任务摘要；由 Lexi 自动维护。
 - `job-backups/`：Lexi 整理任务开始前的 `wiki/` 与台账快照；任务失败、超时或被取消时用于自动回滚。
 - `active_job.json`：界面进程记录的当前任务标记；运行时自动生成。
+- `lexi_config.json`：Lexi 的 DSH profile 与最近手动选择的整理模型（只存 provider/model/思考档位/显示名，不含凭据）；重启沿用。
+- `lexi_models.json`：最近一次从 DSH 检测到的可用模型目录缓存。
+- `knowledge-maps/`：成功整理生成的本次知识增量地图 JSON；不进入 wiki。
 - `state.json` 只能通过 `python tools/llmwiki.py mark ...` 更新；`dsh_state.json` 由 `python tools/dsh_sync.py` 更新。不要手动编辑这两个文件。
 - 删除 `state.json` 后，所有来源都会在下次 `scan` 时重新显示为“新增”；这不会删除任何原始资料或知识页。
 - 删除 `dsh_state.json` 会丢失 DSH 对话归档基线；不要在没有确认的情况下删除。需要重新开始时，应先备份并明确设置新的归档边界。

@@ -13,6 +13,9 @@
 .llmwiki/dsh_state.json
 .llmwiki/dsh_headless_compat.yml
 .llmwiki/lexi_update_state.json
+.llmwiki/lexi_config.json
+.llmwiki/lexi_models.json
+.llmwiki/knowledge-maps/
 
 # Python
 __pycache__/

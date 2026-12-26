@@ -2,6 +2,31 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.5.0 — 2026-12-27
+
+### Added
+
+- Lexi 改成页面式界面：**首页 / 运行中 / 结果 / 选择模型 / 历史 / 设置**。首页只看“现在要做什么”和一个主按钮；进行中、结果、历史都是独立页面，不再把所有卡片堆在首页。
+- Lexi 自己选择整理模型：启动时通过 DSH 的运行时模型目录检测你已配置的模型（按 DeepSeek 账号、Token Plan 等来源分组），不用复制 DSH 的当前默认。
+- **模型选择会保存**到 `.llmwiki/lexi_config.json`，重启后继续沿用；首次使用要先选一次，不自动替你选。未保存选择时，开始整理会带你到模型页。
+- 模型名旁边的小箭头 `⌄` 打开模型列表；每个模型显示来源与默认思考档位，`（推荐）` 标在推荐模型右侧，悬停可看根据当前待整理来源量算出的推荐理由。
+- 任务评估：按待整理来源数量、纯文本字数、其他文件大小、图片和前 lint 状态给出轻量 / 中等 / 繁重；推荐会随任务变化，但**不会自动改你已经保存的模型**。
+- 智能重试：临时网络/限流错误自动退避重试（最多 3 次）；模型已返回但 lint / 来源台账未通过时先回滚，再带上具体错误反馈让同一模型修复重试一次；认证失败、额度耗尽、模型不存在、用户取消不重试，也不会擅自换模型。
+- 模型适配提示：在 Qwen / GLM 等非 DeepSeek 模型的任务提示词末尾追加一段简短的校验检查清单（frontmatter、脚注、双链、lint 后再 mark），不复制核心规则。
+- 成功整理后生成“本次知识地图”：比较任务前后的 wiki 页面与 `[[双链]]`，在结果页打开一个可视化窗口（新增/更新/相邻已有页面、新增连线），并列出新增与更新页面。地图只写 `.llmwiki/knowledge-maps/`，不写进 wiki 本身。
+- 加入 `quality_cases.json` 与 `tools/lexi_quality.py`：合成的知识质量回归用例与机械校验（关键词、禁用词、脚注数、frontmatter）。语义质量仍需评审模型或人工复核，尚未自动跑付费模型评测。
+
+### Changed
+
+- 自更新入口从首页页脚移到“设置”；更新检查与安装仍在后台线程执行，不打断正在进行的整理。
+- doctor 会读取 Lexi 保存的模型选择，并用它检查模型/provider 与做 `--probe-model`；不再要求 Lexi 模型与 DSH 桌面端当前默认一致。
+- 模型目录缓存在 `.llmwiki/lexi_models.json`；`lexi_config.json` 只存 provider/model/思考档位/显示名，不存任何凭据。
+
+### Notes
+
+- 模型列表来自 DSH 运行时的 llm 注册表探测（临时插件，只读，无模型请求），DSH 未来改内部接口时需要随兼容层更新；读取失败会保留上次的目录缓存。
+- 新页面与推荐仍是规则版，推荐质量会在质量回归集跑多模型后校准。本次未运行付费模型横评。
+
 ## 0.4.1 — 2026-12-27
 
 ### Fixed
@@ -29,30 +54,25 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.4.1）
+## 升级指南（0.2.2 及更早 → 0.5.0）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.4.1；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.0；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.4.1.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.4.1`，不要复用旧 0.2.x 安装包。
-4. 打开解压目录的 `payload\tools\`，把这五个文件复制到现有库的 `tools\`，选择“替换目标中的文件”：
-   - `lexi_update.py`
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.0.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.5.0`，不要复用旧安装包。
+4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
-   - `dsh_compat.py`
-   - `doctor.py`
-   - `lexi_jobs.py`（新增）
-5. 重新双击桌面上的 Lexi 快捷方式。右下角应显示 `v0.4.1` 和 `检查更新`。
-6. 之后的版本：点 `检查更新`；如果有新版，按钮会显示 `更新到 vX.Y.Z`，再点一次才会下载并安装，完成提示后重启 Lexi。
+   - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`（0.5.0 新增）
+   - `lexi_jobs.py`、`dsh_compat.py`、`lexi_update.py`、`doctor.py`
+   - `quality_cases.json`、`lexi_quality.py`（质量回归集，可选）
+5. 重新双击桌面上的 Lexi 快捷方式。首页“整理模型”一行应显示 `选择整理模型 ⌄`；第一次开始整理前要先选一个模型。
+6. 之后的版本：在 Lexi 点右下角“设置” → “自更新” → `检查更新`；如果有新版，按钮会显示 `更新到 vX.Y.Z`，再点一次才会下载并安装，完成提示后重启 Lexi。
 
 例如库在 `C:\Users\chily\Documents\LLMWiki`：
 
 ```bat
-copy /Y "<解压目录>\payload\tools\lexi_update.py" "C:\Users\chily\Documents\LLMWiki\tools\"
-copy /Y "<解压目录>\payload\tools\dsh_wiki_button.py" "C:\Users\chily\Documents\LLMWiki\tools\"
-copy /Y "<解压目录>\payload\tools\dsh_compat.py" "C:\Users\chily\Documents\LLMWiki\tools\"
-copy /Y "<解压目录>\payload\tools\doctor.py" "C:\Users\chily\Documents\LLMWiki\tools\"
-copy /Y "<解压目录>\payload\tools\lexi_jobs.py" "C:\Users\chily\Documents\LLMWiki\tools\"
+xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\tools"
 ```
 
 注意事项：
@@ -61,7 +81,7 @@ copy /Y "<解压目录>\payload\tools\lexi_jobs.py" "C:\Users\chily\Documents\LL
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0 及更新用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.4.1`，重启即可。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.0`，重启即可（0.5.0 起更新入口移到“设置”）。
 
 ## 0.3.1 — 2026-12-26
 

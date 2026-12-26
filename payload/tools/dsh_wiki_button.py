@@ -111,6 +111,9 @@ import dsh_sync  # noqa: E402
 import dsh_compat  # noqa: E402
 import lexi_update  # noqa: E402
 import lexi_jobs  # noqa: E402
+import lexi_models  # noqa: E402
+import lexi_retry  # noqa: E402
+import lexi_graph  # noqa: E402
 import llmwiki  # noqa: E402
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -189,6 +192,61 @@ def lexi_dsh_profile() -> str:
     return "headless"
 
 
+def _dsh_launch_context() -> tuple[list[str], dict[str, str], Path]:
+    """构造 DSH Electron/headless 命令前缀与干净环境；供运行与模型目录探测共用。"""
+    exe, cli_js = find_dsh_paths()
+    dsh_home = dsh_sync.default_dsh_home()
+    env = os.environ.copy()
+    env["ELECTRON_RUN_AS_NODE"] = "1"
+    env["DSH_HOME"] = str(dsh_home)
+    env["PYTHONUTF8"] = "1"
+    for key in ("DSH_SESSION_ID", "DSH_WEB_URL", "DSH_SHELL", "DSH_PROFILE", "DSH_PROFILE_DIR"):
+        env.pop(key, None)
+    python_dir = str(Path(sys.executable).resolve().parent)
+    env["PATH"] = python_dir + os.pathsep + env.get("PATH", "")
+    profile = lexi_dsh_profile()
+    command = [str(exe), "--expose-internals", str(cli_js), "--profile", profile]
+    return command, env, dsh_home
+
+
+def detect_available_models(timeout: float = 30.0) -> dict:
+    """只读探测 DSH 当前实际注册的模型目录；不调用模型、不输出凭据。"""
+    command, env, dsh_home = _dsh_launch_context()
+    try:
+        dump = subprocess.run(
+            [*command, "--dump-config"],
+            cwd=str(VAULT),
+            env=env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=90,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise lexi_models.ModelCatalogError(f"无法读取 DSH 当前组合：{exc}") from exc
+    if dump.returncode != 0:
+        detail = (dump.stderr or dump.stdout or "").strip().splitlines()
+        raise lexi_models.ModelCatalogError(
+            "DSH 当前组合无法读取："
+            + (detail[-1] if detail else f"退出码 {dump.returncode}")
+        )
+    desktop_patch = dsh_home / "profiles" / "desktop" / "cordis.patch.yml"
+    try:
+        desktop_patch_text = desktop_patch.read_text(encoding="utf-8-sig")
+    except OSError:
+        desktop_patch_text = ""
+    overlay = dsh_compat.compat_overlay_text(dump.stdout, desktop_patch_text)
+    return lexi_models.probe_catalog(
+        command,
+        env,
+        VAULT,
+        overlay,
+        timeout=timeout,
+    )
+
+
 @dataclass
 class HeadlessResult:
     """一次最小 DSH headless 调用的兼容返回值（旧调用方按 tuple 解包）。"""
@@ -210,28 +268,19 @@ def run_headless(
     progress: lexi_jobs.JobProgress | None = None,
     cancel: lexi_jobs.CancelScope | None = None,
     timeout: float = 3600.0,
+    model_selection: dict[str, str] | None = None,
 ) -> HeadlessResult:
-    exe, cli_js = find_dsh_paths()
-    dsh_home = dsh_sync.default_dsh_home()
-
-    env = os.environ.copy()
-    env["ELECTRON_RUN_AS_NODE"] = "1"
-    env["DSH_HOME"] = str(dsh_home)
-    env["PYTHONUTF8"] = "1"
-    for key in ("DSH_SESSION_ID", "DSH_WEB_URL", "DSH_SHELL", "DSH_PROFILE", "DSH_PROFILE_DIR"):
-        env.pop(key, None)
-
-    # 让 headless agent 的 shell 能找到运行本程序的 Python 解释器。
-    python_dir = str(Path(sys.executable).resolve().parent)
-    env["PATH"] = python_dir + os.pathsep + env.get("PATH", "")
-
-    profile = lexi_dsh_profile()
-    command = [str(exe), "--expose-internals", str(cli_js), "--profile", profile]
+    command, env, dsh_home = _dsh_launch_context()
 
     # 按当前实际组合探测：DSH 0.2.1-alpha.2 起 headless 默认不再读取已保存凭据；
     # 同时把桌面端的当前模型选择和 llm-pi-ai / llm-deepseek 等 provider 配置
     # 继承过来。qwen 等 pi-ai 提供方若没有这份配置会报 NO_ADAPTER。
     # 不依赖版本号，也不修改 DSH profile。
+    wants_model_override = bool(
+        model_selection
+        and model_selection.get("provider")
+        and model_selection.get("model")
+    )
     try:
         dump = subprocess.run(
             [*command, "--dump-config"],
@@ -245,6 +294,11 @@ def run_headless(
             creationflags=CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError) as exc:
+        if wants_model_override:
+            raise RuntimeError(
+                "无法读取 DSH 当前组合，所以不能应用你在 Lexi 选择的整理模型；"
+                "本次没有调用模型。请稍后重试或刷新模型列表。"
+            ) from exc
         if notes is not None:
             notes.append(f"DSH 兼容层：读取当前组合失败（{exc}），按 profile 原配置继续。")
     else:
@@ -254,13 +308,27 @@ def run_headless(
                 desktop_patch_text = desktop_patch.read_text(encoding="utf-8-sig")
             except OSError:
                 desktop_patch_text = ""
-            overlay = dsh_compat.compat_overlay_text(dump.stdout, desktop_patch_text)
+            overlay = dsh_compat.compat_overlay_text(
+                dump.stdout, desktop_patch_text, model_override=model_selection
+            )
             provider, model = lexi_jobs.parse_model_from_overlay(overlay)
+            if wants_model_override and (
+                provider != str(model_selection.get("provider"))
+                or model != str(model_selection.get("model"))
+            ):
+                raise RuntimeError(
+                    "未能把 Lexi 已选模型写入 DSH 运行时配置；本次没有调用模型，避免用错模型。"
+                )
             if not provider or not model:
                 provider = provider or _read_model_field(desktop_patch_text, "provider")
                 model = model or _read_model_field(desktop_patch_text, "model")
             if progress is not None:
                 progress.set(provider=provider, model=model)
+                if model_selection:
+                    progress.set(
+                        model_label=str(model_selection.get("label") or ""),
+                        reasoning_effort=str(model_selection.get("reasoningEffort") or ""),
+                    )
             if overlay:
                 overlay_path = dsh_compat.write_overlay(VAULT, overlay)
                 command.extend(["--patch", str(overlay_path)])
@@ -269,15 +337,27 @@ def run_headless(
                     auth_ids = dsh_compat.disabled_auth_ids(dump.stdout)
                     if auth_ids:
                         details.append("恢复存储认证（" + "、".join(auth_ids) + "）")
-                    inherited_ids = dsh_compat.inherited_entry_ids(
-                        desktop_patch_text, dump.stdout
-                    )
+                    inherited_ids = [
+                        item
+                        for item in dsh_compat.inherited_entry_ids(desktop_patch_text, dump.stdout)
+                        if not (model_selection and item == "agent-default-model")
+                    ]
                     if inherited_ids:
                         details.append("继承桌面端模型配置（" + "、".join(inherited_ids) + "）")
+                    if model_selection and model_selection.get("provider") and model_selection.get("model"):
+                        details.append(
+                            f"整理模型使用 Lexi 已选 {model_selection.get('label') or (str(model_selection['provider']) + ' / ' + str(model_selection['model']))}"
+                        )
                     if details:
                         notes.append("DSH 兼容层：已自动" + "；".join(details) + "。")
                     else:
                         notes.append("DSH 兼容层：已自动应用兼容 overlay。")
+        elif wants_model_override:
+            detail = (dump.stderr or dump.stdout or "").strip().splitlines()
+            raise RuntimeError(
+                "读取 DSH 当前组合失败，不能应用 Lexi 已选模型："
+                + (detail[-1] if detail else f"退出码 {dump.returncode}")
+            )
         elif notes is not None:
             detail = (dump.stderr or dump.stdout or "").strip()
             detail = detail.splitlines()[-1] if detail else f"退出码 {dump.returncode}"
@@ -486,7 +566,13 @@ def read_last_run() -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
-def write_last_run(success: bool, status: str, report: str, timestamp: str) -> None:
+def write_last_run(
+    success: bool,
+    status: str,
+    report: str,
+    timestamp: str,
+    extra: dict[str, object] | None = None,
+) -> None:
     try:
         LAST_RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
         data = {
@@ -496,6 +582,8 @@ def write_last_run(success: bool, status: str, report: str, timestamp: str) -> N
             "status": status,
             "report": report,
         }
+        if isinstance(extra, dict):
+            data.update(extra)
         LAST_RUN_FILE.write_text(
             json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -790,6 +878,9 @@ class LexiApp:
         self._last_dropped_files: list[Path] = []
         self._details_job_id = ""
         self._worker_thread: threading.Thread | None = None
+        self._last_map_path = ""
+        self.model_selection = None
+        self.model_catalog: dict | None = None
 
         self._build_ui()
         self._update_drop_ui()
@@ -1215,13 +1306,22 @@ class LexiApp:
 
     def _record_last_run(self, success: bool, status: str, report: str) -> None:
         timestamp = dsh_sync.local_now().isoformat(timespec="seconds")
-        write_last_run(success, status, report, timestamp)
+        progress = self._progress.snapshot()
+        extra = {
+            "job_id": str(progress.get("job_id") or ""),
+            "job_kind": self._last_job_kind or "",
+            "model_label": str(progress.get("model_label") or ""),
+            "elapsed": float(progress.get("elapsed") or 0.0),
+            "map_file": getattr(self, "_last_map_path", ""),
+        }
+        write_last_run(success, status, report, timestamp, extra=extra)
         self._apply_last_run(
             {
                 "success": success,
                 "status": status,
                 "report": report,
                 "timestamp": timestamp,
+                **extra,
             }
         )
 
@@ -1672,6 +1772,32 @@ class LexiApp:
             text = "任务前没有可恢复的 wiki/状态文件。"
         return text + f"（{reason}）"
 
+    def _model_payload(self) -> dict[str, str] | None:
+        selection = getattr(self, "model_selection", None)
+        if selection is None:
+            return None
+        return {
+            "provider": selection.provider,
+            "model": selection.model,
+            "reasoningEffort": selection.effort,
+            "label": selection.display_label,
+        }
+
+    def _write_map_for_snapshot(
+        self, snapshot: lexi_jobs.JobSnapshot | None, job_id: str
+    ) -> str:
+        """成功时比较任务前快照与当前 wiki，保存本次知识增量地图。"""
+        if snapshot is None or not snapshot.exists:
+            return ""
+        try:
+            before = lexi_graph.scan_wiki(snapshot.root / "files" / "wiki")
+            after = lexi_graph.scan_wiki(VAULT / "wiki")
+            knowledge_map = lexi_graph.build_map(before, after, job_id=job_id)
+            return str(lexi_graph.save_map(VAULT, knowledge_map))
+        except Exception as exc:  # noqa: BLE001
+            self._progress.event(f"知识地图生成失败：{exc}", "warn")
+            return ""
+
     def _run_headless_and_verify(
         self,
         prompt_file: Path,
@@ -1684,121 +1810,273 @@ class LexiApp:
         self.messages.put(("status", running_status))
         if not prompt_file.is_file():
             raise RuntimeError(f"找不到提示词文件：{prompt_file}")
-        prompt = prompt_file.read_text(encoding="utf-8")
-        compat_start = len(preflight)
-        self._progress.set(phase="model", phase_label="正在启动 DSH headless…")
-        self._progress.event("已准备来源与提示词，开始调用 DSH", "info")
-        result = run_headless(
-            prompt,
-            preflight,
-            progress=self._progress,
-            cancel=self._cancel,
-            timeout=3600,
+        base_prompt = prompt_file.read_text(encoding="utf-8")
+        selection = getattr(self, "model_selection", None)
+        catalog = getattr(self, "model_catalog", None)
+        option = (
+            lexi_models.option_for_selection(catalog, selection)
+            if selection is not None
+            else None
         )
-        returncode, stdout, stderr = int(result.returncode), result.stdout, result.stderr
-        compat_notes = preflight[compat_start:]
-        model_name = str(self._progress.snapshot().get("model") or "")
-        if model_name:
-            compat_notes = [f"实际模型：{model_name}"] + compat_notes
+        prompt = base_prompt + (
+            lexi_models.adaptation_prompt(option) if option is not None else ""
+        )
+        payload = self._model_payload()
+        if selection is not None:
+            self._progress.set(
+                provider=selection.provider,
+                model=selection.model,
+                model_label=selection.display_label,
+                reasoning_effort=selection.effort,
+            )
 
-        if result.cancelled:
+        max_attempts = 3
+        attempt = 1
+        repair_used = False
+        can_retry = snapshot is not None and snapshot.exists
+        attempt_records: list[str] = []
+        job_id = str(self._progress.snapshot().get("job_id") or "")
+        self._last_map_path = ""
+        self._progress.set(max_attempts=max_attempts, attempt=1)
+
+        def retry_block() -> str:
+            if not attempt_records:
+                return ""
+            return "\n\n--- 自动重试记录 ---\n" + "\n".join(attempt_records)
+
+        def cancel_result(returncode: int) -> tuple[bool, str, str]:
             rollback_note = self._rollback_after_failure(snapshot, "用户取消")
             report = (
                 "整理已取消。\n\n"
-                f"退出码：{returncode}\n\n"
-                f"--- 回滚 ---\n{rollback_note}\n"
+                + f"--- 回滚 ---\n{rollback_note}\n"
+                + retry_block()
             )
             log_path = write_job_log(
-                self._progress.snapshot().get("job_id") or "cancelled",
-                "\n".join(preflight) + f"\n=== 取消（{returncode}） ===\n" + rollback_note,
+                job_id or "cancelled",
+                "\n".join(preflight)
+                + f"\n=== 取消（{returncode}） ===\n{rollback_note}\n"
+                + "\n".join(attempt_records),
             )
             if log_path:
                 report += f"\n日志：{log_path}"
             return False, "已取消并回滚。", report
 
-        if result.timed_out or returncode != 0:
-            detail = (stderr or "").strip()
-            if len(detail) > 2500:
-                detail = detail[-2500:]
-            rollback_note = self._rollback_after_failure(
-                snapshot, "整理超时" if result.timed_out else "DSH 返回非零退出码"
+        while True:
+            self._progress.set(
+                attempt=attempt,
+                phase="model",
+                phase_label=(
+                    "正在启动 DSH headless…"
+                    if attempt == 1
+                    else f"第 {attempt} 次尝试：正在调用 DSH…"
+                ),
             )
-            report = "整理失败。\n\n" if not result.timed_out else "整理超时。\n\n"
-            report += (
-                f"退出码：{returncode}\n\n"
-                "--- 错误信息 ---\n"
-                f"{detail or '（没有错误输出）'}\n\n"
-                "--- 回滚 ---\n"
-                f"{rollback_note}\n"
+            self._progress.event(f"第 {attempt} 次尝试：调用 DSH headless", "info")
+            notes: list[str] = []
+            result = run_headless(
+                prompt,
+                notes,
+                progress=self._progress,
+                cancel=self._cancel,
+                timeout=3600,
+                model_selection=payload,
             )
-            hint = dsh_compat.explain_headless_error(stderr or stdout)
-            if hint:
-                report += f"\n--- 诊断 ---\n{hint}\n"
-            if compat_notes:
-                report += "\n--- DSH 兼容层 ---\n" + "\n".join(compat_notes) + "\n"
-            log_path = write_job_log(
-                self._progress.snapshot().get("job_id") or "failed",
-                "\n".join(preflight)
-                + f"\n=== headless 失败（{returncode}） ===\n{detail}\n\n{rollback_note}\n"
+            returncode, stdout, stderr = (
+                int(result.returncode),
+                result.stdout,
+                result.stderr,
             )
-            if log_path:
-                report += f"\n日志：{log_path}"
-            status = "整理超时，已自动回滚。" if result.timed_out else "整理失败，已自动回滚。"
-            return False, status, report
+            if result.cancelled:
+                return cancel_result(returncode)
 
-        self._progress.set(phase="verify", phase_label="正在校验 wiki 与来源台账…")
-        self._progress.event("模型已返回，开始校验 lint 与来源台账", "info")
-        post_lint, post_lint_text = lint_snapshot()
-        post_new, post_modified = pending_source_counts()
-        verified_ok = post_lint == 0 and post_new == 0 and post_modified == 0
+            snapshot_state = self._progress.snapshot()
+            actual_model = str(
+                snapshot_state.get("model_label")
+                or snapshot_state.get("model")
+                or ""
+            )
+            compat_notes = ([f"实际模型：{actual_model}"] if actual_model else []) + notes
 
-        report_parts = []
-        if compat_notes:
-            report_parts.extend([*compat_notes, ""])
-        report_parts.append(stdout.strip() or "（没有返回文字汇报）")
-        report_parts.append("\n--- 按钮校验 ---")
-        if post_lint == 0:
-            report_parts.append("lint：通过。")
-        else:
+            if result.timed_out:
+                detail = (stderr or stdout or "").strip()
+                if len(detail) > 2500:
+                    detail = detail[-2500:]
+                rollback_note = self._rollback_after_failure(snapshot, "整理超时")
+                report = (
+                    "整理超时。\n\n"
+                    + "--- 错误信息 ---\n"
+                    + f"{detail or '（没有错误输出）'}\n\n"
+                    + "--- 回滚 ---\n"
+                    + f"{rollback_note}\n"
+                    + retry_block()
+                )
+                log_path = write_job_log(
+                    job_id or "timeout",
+                    "\n".join(preflight)
+                    + f"\n=== headless 超时（{returncode}） ===\n{detail}\n\n{rollback_note}\n",
+                )
+                if log_path:
+                    report += f"\n日志：{log_path}"
+                return False, "整理超时，已自动回滚。", report
+
+            if returncode != 0:
+                detail = (stderr or "").strip() or (stdout or "").strip()
+                if len(detail) > 2500:
+                    detail = detail[-2500:]
+                error_text = "\n".join(part for part in (stderr or "", stdout or "") if part)
+                kind = lexi_retry.classify_error(error_text)
+                retryable_here = kind == "transient" and can_retry and attempt < max_attempts
+                rollback_note = self._rollback_after_failure(
+                    snapshot,
+                    "临时错误，已回滚准备自动重试"
+                    if retryable_here
+                    else "DSH 返回非零退出码",
+                )
+                if retryable_here:
+                    short = (detail.splitlines()[-1] if detail else "临时网络/服务错误")[:180]
+                    attempt_records.append(
+                        f"第 {attempt} 次：临时错误（{short}），已回滚，准备自动重试。"
+                    )
+                    delay = 2.0 * attempt
+                    self._progress.set(
+                        phase_label=f"遇到临时错误，{delay:.0f} 秒后第 {attempt + 1} 次尝试…"
+                    )
+                    self._progress.event(
+                        f"第 {attempt} 次遇到临时错误，已回滚，将在 {delay:.0f} 秒后自动重试",
+                        "warn",
+                    )
+                    if self._cancel.wait(delay):
+                        return cancel_result(returncode)
+                    attempt += 1
+                    continue
+
+                if kind == "transient":
+                    status = "多次重试仍失败，已自动回滚。"
+                elif kind == "fatal":
+                    status = "整理失败，已自动回滚。"
+                else:
+                    status = "整理失败，已自动回滚。"
+                report = (
+                    "整理失败。\n\n"
+                    + f"退出码：{returncode}\n\n"
+                    + "--- 错误信息 ---\n"
+                    + f"{detail or '（没有错误输出）'}\n\n"
+                    + "--- 回滚 ---\n"
+                    + f"{rollback_note}\n"
+                    + retry_block()
+                )
+                hint = dsh_compat.explain_headless_error(error_text)
+                if hint:
+                    report += f"\n--- 诊断 ---\n{hint}\n"
+                if compat_notes:
+                    report += "\n--- DSH 兼容层 ---\n" + "\n".join(compat_notes) + "\n"
+                log_path = write_job_log(
+                    job_id or "failed",
+                    "\n".join(preflight)
+                    + f"\n=== headless 失败（{returncode}） ===\n{detail}\n\n{rollback_note}\n"
+                    + "\n".join(attempt_records),
+                )
+                if log_path:
+                    report += f"\n日志：{log_path}"
+                return False, status, report
+
+            self._progress.set(phase="verify", phase_label="正在校验 wiki 与来源台账…")
+            self._progress.event(f"第 {attempt} 次尝试模型已返回，开始校验 lint 与来源台账", "info")
+            post_lint, post_lint_text = lint_snapshot()
+            post_new, post_modified = pending_source_counts()
+            verified_ok = post_lint == 0 and post_new == 0 and post_modified == 0
             trimmed = post_lint_text.strip()
             if len(trimmed) > 2500:
                 trimmed = trimmed[:2500] + "\n…"
-            report_parts.append("lint：仍有错误。\n" + trimmed)
-        if post_new or post_modified:
-            report_parts.append(
-                f"仍有未处理来源：新增 {post_new} 个，变更 {post_modified} 个。"
-            )
-        else:
-            report_parts.append("所有来源已处理并标记。")
 
-        report = "\n".join(report_parts)
-        log_text = (
-            "\n".join(preflight)
-            + f"\n=== {log_header} ===\n"
-            + (stdout or "")
-            + "\n\n=== 按钮校验 ===\n"
-            + ("lint 通过\n" if post_lint == 0 else post_lint_text + "\n")
-            + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
-        )
-        log_path = write_job_log(self._progress.snapshot().get("job_id") or "success", log_text)
-        if log_path:
-            report += f"\n\n日志：{log_path}"
+            if verified_ok:
+                map_path = self._write_map_for_snapshot(snapshot, job_id)
+                self._last_map_path = map_path
+                report_parts: list[str] = []
+                if compat_notes:
+                    report_parts.extend([*compat_notes, ""])
+                report_parts.append(stdout.strip() or "（没有返回文字汇报）")
+                report_parts.append("\n--- 按钮校验 ---")
+                report_parts.append("lint：通过。")
+                report_parts.append("所有来源已处理并标记。")
+                report = "\n".join(report_parts) + retry_block()
+                if map_path:
+                    report += f"\n\n本次知识地图：{map_path}"
+                log_text = (
+                    "\n".join(preflight)
+                    + "\n"
+                    + "\n".join(compat_notes)
+                    + f"\n=== {log_header} ===\n"
+                    + (stdout or "")
+                    + "\n\n=== 按钮校验 ===\n"
+                    + "lint 通过\n"
+                    + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
+                    + "\n".join(attempt_records)
+                )
+                log_path = write_job_log(job_id or "success", log_text)
+                if log_path:
+                    report += f"\n\n日志：{log_path}"
+                return True, "整理完成，已通过校验。", report
 
-        if not verified_ok:
+            # 校验失败：先回滚；若还没有修复重试过，带上具体反馈再试一次。
+            if can_retry and not repair_used and attempt < max_attempts:
+                rollback_note = self._rollback_after_failure(
+                    snapshot, "模型输出未通过校验，已回滚准备自动修复重试"
+                )
+                why = "lint 未通过" if post_lint != 0 else "仍有来源未处理并标记"
+                attempt_records.append(
+                    f"第 {attempt} 次：模型返回但{why}，已回滚；带上具体反馈重试一次。"
+                )
+                prompt = lexi_retry.build_repair_prompt(
+                    prompt,
+                    lint_text=post_lint_text,
+                    pending_new=post_new,
+                    pending_modified=post_modified,
+                )
+                repair_used = True
+                attempt += 1
+                self._progress.set(phase="model", phase_label="校验未通过，准备带上错误反馈重试…")
+                self._progress.event(
+                    "校验未通过，已回滚；第 2 次尝试会带上具体的 lint / 未处理来源反馈",
+                    "warn",
+                )
+                continue
+
             rollback_note = self._rollback_after_failure(snapshot, "模型输出未通过校验")
-            report += "\n\n--- 自动回滚 ---\n" + rollback_note
+            report = stdout.strip() or "（没有返回文字汇报）"
+            report += "\n\n--- 按钮校验 ---\n"
+            if post_lint == 0:
+                report += "lint：通过。\n"
+            else:
+                report += "lint：仍有错误。\n" + trimmed + "\n"
+            if post_new or post_modified:
+                report += f"仍有未处理来源：新增 {post_new} 个，变更 {post_modified} 个。\n"
+            else:
+                report += "所有来源已处理并标记。\n"
+            report += "\n--- 自动回滚 ---\n" + rollback_note + retry_block()
+            if compat_notes:
+                report += "\n--- DSH 兼容层 ---\n" + "\n".join(compat_notes) + "\n"
+            log_path = write_job_log(
+                job_id or "verify-failed",
+                "\n".join(preflight)
+                + f"\n=== {log_header} ===\n"
+                + (stdout or "")
+                + "\n\n=== 按钮校验 ===\n"
+                + ("lint 通过\n" if post_lint == 0 else post_lint_text + "\n")
+                + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
+                + "\n".join(attempt_records),
+            )
+            if log_path:
+                report += f"\n日志：{log_path}"
             if post_lint != 0:
                 status = "整理返回但 lint 未通过，已自动回滚。"
             else:
                 status = "整理返回但仍有来源未处理，已自动回滚。"
             return False, status, report
 
-        if verified_ok:
-            status = "整理完成，已通过校验。"
-        return verified_ok, status, report
-
     def _worker(self) -> None:
         job_id = str(self._progress.snapshot().get("job_id") or "")
+        self._last_map_path = ""
         snapshot: lexi_jobs.JobSnapshot | None = None
         try:
             self._progress.set(phase="archive", phase_label="正在检查并归档新增对话…")
@@ -1877,6 +2155,7 @@ class LexiApp:
 
     def _worker_files(self, files: list[Path]) -> None:
         job_id = str(self._progress.snapshot().get("job_id") or "")
+        self._last_map_path = ""
         snapshot: lexi_jobs.JobSnapshot | None = None
         try:
             self._progress.set(phase="archive", phase_label="正在复制文件到 sources…")
@@ -2276,8 +2555,12 @@ class LexiApp:
 
 
 def main() -> None:
+    # 直接运行本文件时模块名是 __main__；给 lexi_ui 一个同一份类的入口，避免重复导入。
+    sys.modules.setdefault("dsh_wiki_button", sys.modules[__name__])
+    from lexi_ui import LexiWindow
+
     root = ctk.CTk()
-    LexiApp(root)
+    LexiWindow(root)
     root.mainloop()
 
 

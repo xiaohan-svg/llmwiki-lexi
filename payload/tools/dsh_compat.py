@@ -29,11 +29,13 @@ profile 追加这些行：
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
 
 COMPAT_VERSION = "2"
+# 0.5.0：Lexi 可以选择一个固定整理模型，覆盖桌面默认；见 model_override_block。
 OVERLAY_RELATIVE = Path(".llmwiki") / "dsh_headless_compat.yml"
 
 # 这些插件负责“读取并使用已经保存的凭据”。只在 DSH 当前组合里实际存在、
@@ -184,12 +186,38 @@ def inherited_entry_ids(desktop_patch_text: str, headless_dump_text: str = "") -
     return result
 
 
+def _model_override_text(model_override: dict[str, str] | None) -> str:
+    """把 Lexi 已选模型写成 agent-default-model 条目（只在运行时 overlay 中）。"""
+    if not isinstance(model_override, dict):
+        return ""
+    provider = str(model_override.get("provider") or "").strip()
+    model = str(model_override.get("model") or "").strip()
+    effort = str(model_override.get("reasoningEffort") or model_override.get("reasoning_effort") or "").strip()
+    if not provider or not model:
+        return ""
+    if any(char in provider + model + effort for char in "\r\n\t"):
+        return ""
+    lines = [
+        "- id: agent-default-model",
+        '  name: "@deepseek-ai/dsh-agent-default-model"',
+        "  config:",
+        f"    provider: {json.dumps(provider, ensure_ascii=False)}",
+        f"    model: {json.dumps(model, ensure_ascii=False)}",
+    ]
+    if effort:
+        lines.append(f"    reasoningEffort: {json.dumps(effort, ensure_ascii=False)}")
+    return "\n".join(lines)
+
+
 def provider_inheritance_overlay_text(
-    desktop_patch_text: str, headless_dump_text: str = ""
+    desktop_patch_text: str,
+    headless_dump_text: str = "",
+    model_override: dict[str, str] | None = None,
 ) -> str:
-    """继承桌面端的当前模型选择及 LLM provider 配置（如 llm-pi-ai）。"""
+    """继承桌面端 LLM provider 配置；model_override 非空时用 Lexi 已选模型覆盖默认选择。"""
     adapters = _headless_adapter_ids(headless_dump_text)
     chosen: list[str] = []
+    override_block = _model_override_text(model_override)
     for block in _raw_patch_blocks(desktop_patch_text):
         fields = _block_fields(block)
         entry_id = fields.get("id", "")
@@ -202,29 +230,40 @@ def provider_inheritance_overlay_text(
             or (name.startswith("@deepseek-ai/dsh-llm-") and name.endswith("/provider"))
         ):
             continue
+        if entry_id == "agent-default-model" and override_block:
+            # 由 Lexi 的已选模型替代桌面默认；其他 provider 配置仍继续继承。
+            continue
         # 继承的是配置，不继承桌面端把该条目标成禁用的开关。
         cleaned = [block[0]] + [
             line for line in block[1:] if not re.match(r"^  disabled\s*:", line)
         ]
         chosen.append("\n".join(cleaned).rstrip())
+    if override_block:
+        chosen.append(override_block)
     if not chosen:
         return ""
     header = [
-        "# Lexi DSH compatibility: inherit the desktop's current model selection",
-        "# and LLM adapter configuration. This carries pi-ai providers such as",
+        "# Lexi DSH compatibility: inherit LLM adapter configuration and the",
+        "# model selected in Lexi. This carries pi-ai providers such as",
         "# qwen-token-plan-cn, zai-coding-cn and custom gateways into headless.",
         "# Passed as a runtime --patch; DSH profile files are not edited.",
     ]
     return "\n".join(header) + "\n" + "\n\n".join(chosen) + "\n"
 
 
-def compat_overlay_text(headless_dump_text: str, desktop_patch_text: str = "") -> str:
+def compat_overlay_text(
+    headless_dump_text: str,
+    desktop_patch_text: str = "",
+    model_override: dict[str, str] | None = None,
+) -> str:
     """组合「存储认证恢复」和「桌面模型/provider 配置继承」overlay。"""
     parts: list[str] = []
     auth = auth_overlay_text(headless_dump_text)
     if auth:
         parts.append(auth.rstrip())
-    inherited = provider_inheritance_overlay_text(desktop_patch_text, headless_dump_text)
+    inherited = provider_inheritance_overlay_text(
+        desktop_patch_text, headless_dump_text, model_override=model_override
+    )
     if inherited:
         parts.append(inherited.rstrip())
     if not parts:
@@ -269,7 +308,14 @@ def explain_headless_error(text: str) -> str:
             "配置；请更新 Lexi 后重试，或在 DSH 桌面端临时切换到 DeepSeek 账号。"
         )
     if "UNKNOWN_MODEL" in value:
-        return "当前 provider 不认识所选模型：请在 DSH 桌面端重新选择一次模型，再运行 Lexi。"
+        return (
+            "当前 provider 不认识所选模型：请打开 Lexi 的整理模型列表刷新一次，"
+            "并重新选择一个当前可用的模型；也可以回到 DSH 桌面端确认该模型仍可用。"
+        )
+    if "QUOTA_EXCEEDED" in value or "额度" in value or "insufficient_quota" in value.lower():
+        return "当前模型额度已用完。请等待套餐重置、升级 Token Plan，或在 Lexi 的整理模型列表换一个可用模型。"
+    if "RATE_LIMIT" in value or "429" in value or "Too Many Requests" in value:
+        return "当前模型/服务端限流。稍等一会儿再重试；Lexi 会对识别到的临时限流自动重试。"
     if "--patch" in value and ("unknown option" in value.lower() or "未知选项" in value):
         return "这版 DSH 的 CLI 不支持 --patch；请把凭据兼容行写进 profile 的 cordis.patch.yml，或升级 DSH。"
     return ""

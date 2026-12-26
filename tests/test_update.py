@@ -42,6 +42,10 @@ def make_release_zip(path: Path, version: str = "9.9.9") -> None:
         "llmwiki-mvp/payload/tools/dsh_compat.py": "COMPAT_VERSION = '2'\n",
         "llmwiki-mvp/payload/tools/doctor.py": f'DOCTOR_VERSION = "{version}"\n',
         "llmwiki-mvp/payload/tools/lexi_jobs.py": "JOB_STATE_VERSION = 1\n",
+        "llmwiki-mvp/payload/tools/lexi_models.py": "MODEL_CACHE_FILE = 'lexi_models.json'\n",
+        "llmwiki-mvp/payload/tools/lexi_retry.py": "def classify_error(text):\n    return 'fatal'\n",
+        "llmwiki-mvp/payload/tools/lexi_graph.py": "def build_map(before, after, *, job_id=''):\n    return {}\n",
+        "llmwiki-mvp/payload/tools/lexi_ui.py": "# new page ui\n",
         "llmwiki-mvp/payload/tools/assets/new.txt": "new asset\n",
     }
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:

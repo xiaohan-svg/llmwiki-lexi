@@ -97,22 +97,34 @@
 
 ## Lexi 手动按钮
 
-双击桌面快捷方式 **Lexi** 后：
+双击桌面快捷方式 **Lexi** 后，界面分为 首页 / 运行中 / 结果 / 历史 / 设置 / 选择模型：
 
 - 点击“开始整理新增对话”会把 DSH 之后完成的顶层对话归档到 `sources/dsh/`，再按 `prompts/整理DSH对话.md` 自动整理。
 - 把文件拖入虚线框（或点击框选择文件）后，“提交并编译”变得可用；点击后文件会复制到 `sources/`，再按 `prompts/整理提交文件.md` 整理。原文件保留，不移动；同名且内容相同的文件跳过，同名但内容不同的文件自动改名，不会覆盖已有来源。
-- 整理成功后，窗口底部会显示结果；点击“查看详情”可以查看汇报、校验状态和日志位置。
+- 整理成功后进入“结果”页：可看完整汇报、按钮校验、任务日志和本次知识地图。
+
+### 整理模型
+
+- 首次开始整理前，点首页的“选择整理模型 ⌄”或直接点开始整理；Lexi 会读取 DSH 当前实际可用的模型（按 DeepSeek 账号、Token Plan 等来源分组），不会自动替你选。
+- 选中后会记住 provider、模型、默认思考档位，重启沿用；只有你再次手动选择才改变。它不会再跟随 DSH 当前会话/桌面默认。
+- 模型列表每行显示来源和默认思考档位。只有本次最合适的模型右边有 `（推荐）`，鼠标悬停该标记会显示推荐理由（按当前待整理来源量、大小、图片和 lint 状态估算轻量/中等/繁重）。
+- 推荐只是建议，永远不会改你保存的模型；保存过的模型当前不可用时首页会提示重新选择，不会悄悄换掉。
 
 ### 任务进度、取消与回滚
 
-- 整理时窗口会显示“当前任务”卡片：阶段、模型/provider、耗时、思考轮数、工具调用次数和已上报 token 用量。
+- 整理时进入“运行中”页：阶段、模型、耗时、尝试次数、思考轮数、工具调用次数和已上报 token 用量。
 - “取消整理”会终止 DSH headless 进程树，并自动把 `wiki/`、`state.json`、`dsh_state.json` 和 `lexi_last_run.json` 恢复到任务开始前的快照。
-- 整理失败、超时、或返回后未通过 lint / 来源台账校验时也会自动回滚；`sources/` 中新加入的原始文件会保留，不会被删除。
-- “查看详情”中可以切换“任务日志”和“历史”；失败后可使用“重试上一次”。
+- 临时网络/限流错误自动退避重试（最多 3 次）；模型返回但 lint / 来源台账未通过时先回滚，带错误反馈让同一模型修复重试一次。认证失败、额度耗尽、模型不存在、用户取消不重试，也不会自动换模型。
+- 整理失败、超时、或返回后未通过校验会自动回滚；`sources/` 中新加入的原始文件会保留，不会被删除。
+- 结果页有“重试上一次”和“任务日志”；“历史”页保留最近 30 次摘要。
+
+### 本次知识地图
+
+整理成功后，结果页的“查看本次知识地图”比较任务前后的 wiki 页面和 `[[双链]]`：白节点=新增页面，浅灰=更新页，暗灰=相邻已有页，亮线=新增双链；右侧列出新增/更新页面和新增连线。快照和图保存在 `.llmwiki/knowledge-maps/`，不写进 wiki，也不是 AI 的思考过程。
 
 ### 自更新
 
-Lexi 0.3.0 起，右下角有 `检查更新`。发现新版本后按钮会变成 `更新到 vX.Y.Z`，再点一次才会下载安装。它会校验 GitHub Release 的 SHA-256，备份旧 `tools/` 到 `.llmwiki/update-backups/`，只更新 `tools/` 里的运行代码和资源，然后提示重启 Lexi。更新不会修改 `sources/`、`wiki/`、`.obsidian/`、`prompts/`、`templates/`、`AGENTS.md` 或个人状态。
+Lexi 0.5.0 起，打开右下角 `设置` → `自更新` → `检查更新`。发现新版本后按钮会变成 `更新到 vX.Y.Z`，再点一次才会下载安装。它会校验 GitHub Release 的 SHA-256，备份旧 `tools/` 到 `.llmwiki/update-backups/`，只更新 `tools/` 里的运行代码和资源，然后提示重启 Lexi。更新不会修改 `sources/`、`wiki/`、`.obsidian/`、`prompts/`、`templates/`、`AGENTS.md` 或个人状态。
 
 ## DSH 兼容层
 
@@ -120,10 +132,11 @@ DSH 从 `0.2.1-alpha.2` 起，随附的 headless 组合默认禁用已保存凭�
 
 另一个常见问题：桌面端在“模型”设置里使用 qwen 等 pi-ai 提供方时，这些路由（`providers` 字典、自定义网关、DeepSeek API 路由等）只保存在桌面 profile 的 `cordis.patch.yml` 里。只把 provider 名字复制给 headless 会报 `NO_ADAPTER: no adapter registered for provider "qwen-token-plan-cn"`。
 
-Lexi 0.2.2 每次调用 headless 前会读取 DSH 当前实际组合和桌面 profile 的 patch，并生成 `.llmwiki/dsh_headless_compat.yml`：
+Lexi 每次调用 headless 前会读取 DSH 当前实际组合和桌面 profile 的 patch，并生成 `.llmwiki/dsh_headless_compat.yml`：
 
 - 发现存储认证插件被禁用时，临时恢复 `credentials` / `authorization` / `deepseek-account` 等；
-- 继承桌面端当前的 `agent-default-model`，以及 `llm-pi-ai`（qwen 与自定义 provider 字典）、`llm-deepseek` 等 LLM adapter 配置；不继承 UI 设置。
+- 继承 `llm-pi-ai`（qwen 与自定义 provider 字典）、`llm-deepseek` 等 LLM adapter 配置；不继承 UI 设置。
+- Lexi 0.5.0 起，`agent-default-model` 用你在 Lexi 保存的整理模型覆盖，不再跟随桌面默认；若还没选模型则必须先选择。
 
 该文件只在本次调用中通过 DSH 官方的 `--patch` 生效。它不修改 DSH profile，也不复制凭据值；核心逻辑在 `tools/dsh_compat.py`。
 
@@ -136,13 +149,13 @@ Lexi 0.2.2 每次调用 headless 前会读取 DSH 当前实际组合和桌面 pr
 .\.llmwiki\venv\Scripts\python.exe tools\doctor.py --probe-model
 ```
 
-默认只检查本地配置；`--probe-model` 会通过 DSH headless 发送一个极小的 `READY` 请求来验证登录和模型线路。它会检查 DSH、Obsidian、provider / model 是否一致、桌面 provider 配置是否会被继承、DSH 当前组合是否禁用了存储凭据、Lexi 兼容层是否可用、`dsh-obsidian` 绑定、快捷方式、Lexi 依赖和 wiki lint。
+默认只检查本地配置；`--probe-model` 会通过 DSH headless 发送一个极小的 `READY` 请求来验证登录和模型线路。它会检查 Lexi 已选整理模型、DSH、Obsidian、provider 配置是否会被继承、DSH 当前组合是否禁用了存储凭据、Lexi 兼容层是否可用、`dsh-obsidian` 绑定、快捷方式、Lexi 依赖和 wiki lint。
 
 ## 运行环境
 
 - Windows 10/11。
 - Obsidian 桌面端。
-- DSH 桌面端已配置可用模型：DeepSeek 账号、DeepSeek API Key，或 qwen 等 pi-ai provider；第三方 provider 的 API Key 需已保存在 DSH 中。Lexi 会复用桌面端当前模型配置。
+- DSH 桌面端已配置可用模型：DeepSeek 账号、DeepSeek API Key，或 qwen 等 pi-ai provider；第三方 provider 的 API Key 需已保存在 DSH 中。Lexi 0.5.0 起让你在模型列表里选一个并记住，不再每次跟随桌面端默认。
 - Python 3.14+；安装程序会把 Lexi 的依赖装进 `.llmwiki/venv`。
 - Lexi 依赖 `customtkinter`、`tkinterdnd2` 和 `Pillow`。
 
