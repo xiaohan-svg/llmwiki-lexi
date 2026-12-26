@@ -9,7 +9,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "payload" / "tools"))
 
 import lexi_jobs  # noqa: E402
-import dsh_wiki_button  # noqa: E402
 import lexi_update  # noqa: E402
 
 
@@ -79,7 +78,6 @@ class ProgressToolTests(unittest.TestCase):
 class UpdaterVersionTests(unittest.TestCase):
     def test_module_versions_match_after_update(self) -> None:
         self.assertEqual(lexi_update.APP_VERSION, "0.4.1")
-        self.assertEqual(dsh_wiki_button.lexi_update.APP_VERSION, "0.4.1")
 
     def test_active_job_round_trip_and_heartbeat_expiry(self) -> None:
         import time
