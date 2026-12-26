@@ -3,10 +3,12 @@
 .llmwiki/logs/
 .llmwiki/lexi_last_run.json
 .llmwiki/install-backups/
+.llmwiki/update-backups/
 .llmwiki/install-summary.json
 .llmwiki/state.json
 .llmwiki/dsh_state.json
 .llmwiki/dsh_headless_compat.yml
+.llmwiki/lexi_update_state.json
 
 # Python
 __pycache__/

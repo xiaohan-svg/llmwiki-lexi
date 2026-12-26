@@ -2,6 +2,25 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.3.0 — 2026-12-26
+
+### Added
+
+- Lexi 窗口右下角新增 `检查更新`：对比 GitHub 最新 Release；发现新版后再点一次才会下载并安装。
+- 新增 `tools/lexi_update.py`：校验 Release 的 SHA-256，备份旧 `tools/` 到 `.llmwiki/update-backups/`，只更新 `tools/` 下的代码和资源，失败自动回滚；下一次启动 Lexi 生效。
+- 支持 `python tools/lexi_update.py --check` 和 `--apply` 独立运行。
+- 新增 `tests/` 与 GitHub Actions Windows CI：回归认证/ provider 继承、更新包校验、备份回滚和版本同步。
+- update 状态记录写入 `.llmwiki/lexi_update_state.json`（已加入模板忽略规则）。
+
+### Changed
+
+- doctor 把桌面模型选择视为运行时镜像：Lexi 0.3.0 会用桌面端当前 provider/model，静态 headless profile 的旧值不再误报不一致。
+- provider 配置继承只对非内置 DeepSeek 路由做强制检查；只有 DeepSeek 账号时，桌面里额外配置的 qwen 路由会被提示但不会把当前状态误判为失败。
+
+### Not included
+
+- 自更新只替换 `tools/` 下的运行代码和资源；不更新 `prompts/`、`templates/`、`AGENTS.md` 或个人的 `.obsidian/` 设置，也不会改 `sources/`、`wiki/`。
+
 ## 0.2.2 — 2026-12-26
 
 ### Fixed

@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
 
-当前包版本：**0.2.2**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.3.0**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.2.2.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.3.0.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
 
 ## 前提
 
@@ -53,6 +53,24 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -VaultPath "D:\LLMWiki"
 8. 把新库注册到 Obsidian 配置并设为当前库。
 9. 备份修改过的 DSH、Obsidian 配置到 `<库>\.llmwiki\install-backups\<时间>\`。
 10. 创建桌面快捷方式 `Lexi.lnk`，指向库内的虚拟环境；默认打开 Obsidian、DSH 和 Lexi。
+
+## 自更新
+
+Lexi 0.3.0 起，窗口右下角有 `检查更新`：
+
+1. 点击后读取 GitHub 的最新 Release，与当前版本比较。
+2. 有新版本时按钮会变成 `更新到 vX.Y.Z`；再次点击才会下载并安装。
+3. 下载后先校验 Release 公布的 SHA-256，再备份现有 `tools\` 到 `<库>\.llmwiki\update-backups\<时间>\`，只替换 `tools\` 下的代码和资源，最后提示重启 Lexi。
+4. 如果复制或语法校验失败会从备份回滚。更新不会修改 `sources\`、`wiki\`、`.obsidian\`、`prompts\`、`templates\`、`AGENTS.md` 或个人状态。
+
+也可以从命令行运行：
+
+```powershell
+.\.llmwiki\venv\Scripts\python.exe tools\lexi_update.py --check
+.\.llmwiki\venv\Scripts\python.exe tools\lexi_update.py --apply
+```
+
+0.2.2 及更早的库需要按旧方式手动更新一次到 0.3.0；之后就可以在 Lexi 内一键更新。
 
 ## 自检
 
@@ -121,7 +139,7 @@ Lexi 0.2.1 起恢复存储认证，Lexi 0.2.2 起还会把桌面端的当前模�
 - Lexi 的兼容层只恢复 DSH 当前实际组合里被禁用的存储认证插件，并继承桌面 profile 中已知的 LLM adapter 配置；如果未来 DSH 再次改变认证方式或 adapter 名称，需要更新 `tools/dsh_compat.py`。只在桌面端单独安装、headless base 没有的第三方 adapter 插件，仍需单独适配。
 - 如果安装中途失败，目标库可能只写入了部分文件；请查看错误输出。重新安装前需要先处理这个目录。
 - DSH 工作区不是由插件创建的；`dsh-obsidian` 只负责让 agent 访问本地笔记库。
-- 这个版本没有自动更新、卸载器、代码签名或 GUI 界面。
+- 自更新需要在 Lexi 中点击触发并联网，没有静默的自动更新；也还没有卸载器或代码签名。
 - 这个安装包面向**新环境**。如果这台机器的 DSH desktop profile 已经配置了 `dsh-obsidian`，或桌面已经有 `Lexi` 快捷方式，按默认参数运行会切换 DSH 的库绑定并覆盖快捷方式（原配置会备份）。不建议直接在一台已经在用的工作机器上按默认参数运行；请用新电脑、虚拟机或新的 Windows 用户测试。
 
 ## 安装包里的文件
@@ -138,6 +156,8 @@ llmwiki-mvp/
 ├── CHANGELOG.md         # 变更记录
 ├── LICENSE              # Apache License 2.0
 ├── NOTICE               # 上游与方法来源的归属声明
+├── tests/               # 兼容层、更新与版本同步的单元测试
+├── .github/workflows/   # GitHub Actions CI
 ├── VERSION
 └── payload/             # 干净的 Obsidian 库模板
     ├── README.md
@@ -170,6 +190,16 @@ llmwiki-mvp/
 4. 在 DSH 里问 agent：“列出这个 Obsidian 库里有哪些 Markdown 文件”来确认 `dsh-obsidian` 工具可用。
 
 第一次真正执行自动整理时，Lexi 会使用已登录的 DSH 账号运行 headless 整理；不会再配置或复制任何账号信息。
+
+## 开发与测试
+
+测试不需要 DSH 或网络，覆盖认证/ provider overlay 生成、更新包校验备份回滚和版本同步：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions 在 Windows + Python 3.14 上运行同一套测试。
 
 ## 许可与致谢
 

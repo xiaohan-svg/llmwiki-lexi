@@ -107,6 +107,7 @@ sys.dont_write_bytecode = True
 
 import dsh_sync  # noqa: E402
 import dsh_compat  # noqa: E402
+import lexi_update  # noqa: E402
 import llmwiki  # noqa: E402
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -608,6 +609,8 @@ class LexiApp:
         self.last_timestamp = ""
         self.details_window: ctk.CTkToplevel | None = None
         self.details_text: ctk.CTkTextbox | None = None
+        self._update_available: lexi_update.UpdateInfo | None = None
+        self._update_applied = False
 
         self._build_ui()
         self._update_drop_ui()
@@ -884,6 +887,29 @@ class LexiApp:
             text_color=MUTED,
             anchor="w",
         ).pack(side="left")
+        self.update_button = ctk.CTkButton(
+            footer,
+            text="检查更新",
+            font=ctk.CTkFont(family=FONT_UI, size=10),
+            fg_color="transparent",
+            hover_color=SURFACE_HOVER,
+            text_color=MUTED,
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=14,
+            height=28,
+            width=118,
+            border_width=0,
+            command=self._on_update_click,
+        )
+        self.update_button.pack(side="right")
+        self.update_version_label = ctk.CTkLabel(
+            footer,
+            text=f"v{lexi_update.APP_VERSION}",
+            font=ctk.CTkFont(family=FONT_UI, size=10),
+            text_color=MUTED,
+            anchor="e",
+        )
+        self.update_version_label.pack(side="right", padx=(0, 8))
 
         self._bind_drop_zone()
 
@@ -1070,6 +1096,7 @@ class LexiApp:
                 text_color=DISABLED_TEXT,
                 text_color_disabled=DISABLED_TEXT,
             )
+            self.update_button.configure(state="disabled")
             return
 
         self.button.configure(state="normal", text="开始整理新增对话")
@@ -1091,6 +1118,7 @@ class LexiApp:
                 text_color=DISABLED_TEXT,
                 text_color_disabled=DISABLED_TEXT,
             )
+        self.update_button.configure(state="disabled" if self._update_applied else "normal")
 
     def _start_files(self) -> None:
         if self.busy or not self.dropped_files:
@@ -1122,6 +1150,47 @@ class LexiApp:
             text="正在检查并归档新增对话…", text_color=MUTED
         )
         threading.Thread(target=self._worker, daemon=True).start()
+
+    # ---- 自更新 ---------------------------------------------------------
+
+    def _on_update_click(self) -> None:
+        if self.busy or self._update_applied:
+            return
+        if self._update_available is not None:
+            self._set_busy(True, "update")
+            self.status_label.configure(
+                text=f"正在下载并安装 v{self._update_available.version}…",
+                text_color=MUTED,
+            )
+            threading.Thread(
+                target=self._worker_update_apply,
+                args=(self._update_available,),
+                daemon=True,
+            ).start()
+            return
+        self._set_busy(True, "update")
+        self.status_label.configure(text="正在检查更新…", text_color=MUTED)
+        threading.Thread(target=self._worker_update_check, daemon=True).start()
+
+    def _worker_update_check(self) -> None:
+        try:
+            info = lexi_update.check_for_update()
+        except Exception as exc:  # noqa: BLE001
+            self.messages.put(("update_error", f"检查更新失败：{exc}"))
+        else:
+            self.messages.put(("update_checked", info))
+
+    def _worker_update_apply(self, info: lexi_update.UpdateInfo) -> None:
+        try:
+            result = lexi_update.perform_update(
+                VAULT,
+                info,
+                progress=lambda text: self.messages.put(("status", text)),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.messages.put(("update_error", f"更新失败：{exc}"))
+        else:
+            self.messages.put(("update_done", result))
 
     # ---- 整理流程 -------------------------------------------------------
 
@@ -1404,6 +1473,50 @@ class LexiApp:
                     else:
                         self._refresh_buttons()
                     self._update_info()
+                elif kind == "update_checked":
+                    info = payload if isinstance(payload, lexi_update.UpdateInfo) else None
+                    self._set_busy(False)
+                    if info is None:
+                        self._update_available = None
+                        self.update_button.configure(text="检查更新")
+                        self.status_label.configure(
+                            text=f"已是最新版本 v{lexi_update.APP_VERSION}。",
+                            text_color=MUTED,
+                        )
+                    else:
+                        self._update_available = info
+                        self.update_button.configure(text=f"更新到 v{info.version}")
+                        self.status_label.configure(
+                            text=f"发现新版本 v{info.version}，点击右下角按钮更新。",
+                            text_color=MUTED,
+                        )
+                elif kind == "update_error":
+                    self._set_busy(False)
+                    message = str(payload)
+                    if self._update_available is None:
+                        self.update_button.configure(text="检查更新")
+                    else:
+                        self.update_button.configure(
+                            text=f"重试更新到 v{self._update_available.version}"
+                        )
+                    self.status_label.configure(text="更新失败，请查看错误提示。", text_color=ERROR)
+                    from tkinter import messagebox
+
+                    messagebox.showerror("Lexi 更新", message, parent=self.root)
+                elif kind == "update_done":
+                    data = payload if isinstance(payload, dict) else {}
+                    version = str(data.get("version") or "新版本")
+                    self._update_available = None
+                    self._update_applied = True
+                    self._set_busy(False)
+                    self.update_button.configure(text="已更新，请重启")
+                    self.update_version_label.configure(
+                        text=f"v{data.get('version') or lexi_update.APP_VERSION}"
+                    )
+                    self.status_label.configure(
+                        text=f"已更新到 v{version}，请完全关闭并重新打开 Lexi。",
+                        text_color=TEXT,
+                    )
         except queue.Empty:
             pass
         if self.root.winfo_exists():
@@ -1544,11 +1657,19 @@ class LexiApp:
         if self.busy:
             from tkinter import messagebox
 
-            if not messagebox.askyesno(
-                "仍在整理",
-                "Lexi 仍在后台整理。现在关闭窗口会中断等待，但已写入的来源文件不会丢失。\n\n确定关闭吗？",
-                parent=self.root,
-            ):
+            if self._job_kind == "update":
+                title = "正在更新"
+                detail = (
+                    "Lexi 正在检查或安装更新。现在关闭可能中断更新；"
+                    "如果已经开始替换文件，旧 tools 仍保留在更新备份中。\n\n确定关闭吗？"
+                )
+            else:
+                title = "仍在整理"
+                detail = (
+                    "Lexi 仍在后台整理。现在关闭窗口会中断等待，"
+                    "但已写入的来源文件不会丢失。\n\n确定关闭吗？"
+                )
+            if not messagebox.askyesno(title, detail, parent=self.root):
                 return
         self._close_details()
         self.root.destroy()

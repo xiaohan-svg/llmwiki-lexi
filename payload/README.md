@@ -50,6 +50,7 @@
 │   ├── dsh_sync.py              # DSH 对话归档
 │   ├── dsh_wiki_button.py       # Lexi 一键按钮程序
 │   ├── dsh_compat.py            # DSH headless 认证/ provider 配置跨版本兼容
+│   ├── lexi_update.py           # Lexi 自更新（下载、校验、备份、替换 tools）
 │   └── doctor.py                # 部署自检
 └── .llmwiki/
     ├── README.md                # 运行状态目录说明
@@ -101,6 +102,10 @@
 - 点击“开始整理新增对话”会把 DSH 之后完成的顶层对话归档到 `sources/dsh/`，再按 `prompts/整理DSH对话.md` 自动整理。
 - 把文件拖入虚线框（或点击框选择文件）后，“提交并编译”变得可用；点击后文件会复制到 `sources/`，再按 `prompts/整理提交文件.md` 整理。原文件保留，不移动；同名且内容相同的文件跳过，同名但内容不同的文件自动改名，不会覆盖已有来源。
 - 整理成功后，窗口底部会显示结果；点击“查看详情”可以查看汇报、校验状态和日志位置。
+
+### 自更新
+
+Lexi 0.3.0 起，右下角有 `检查更新`。发现新版本后按钮会变成 `更新到 vX.Y.Z`，再点一次才会下载安装。它会校验 GitHub Release 的 SHA-256，备份旧 `tools/` 到 `.llmwiki/update-backups/`，只更新 `tools/` 里的运行代码和资源，然后提示重启 Lexi。更新不会修改 `sources/`、`wiki/`、`.obsidian/`、`prompts/`、`templates/`、`AGENTS.md` 或个人状态。
 
 ## DSH 兼容层
 
