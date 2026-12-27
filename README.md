@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
 
-当前包版本：**0.5.0**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.5.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.5.0.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.5.1.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
 
 ## 前提
 
@@ -70,7 +70,7 @@ Lexi 0.5.0 起，打开右下角 `设置` → `自更新`：
 .\.llmwiki\venv\Scripts\python.exe tools\lexi_update.py --apply
 ```
 
-0.3.0–0.4.1 的 `检查更新` 在旧窗口右下角，可以直接更新到 0.5.0。0.2.2 及更早的库没有这个按钮，需要按旧方式手动更新一次到 0.5.0；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
+0.3.0–0.4.1 的 `检查更新` 在旧窗口右下角，可以直接更新到 0.5.1；0.5.0 在“设置 → 自更新”。0.2.2 及更早的库没有这个按钮，需要按旧方式手动更新一次到 0.5.1；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
 
 ## 整理任务可观测与回滚
 
@@ -86,6 +86,7 @@ Lexi 0.5.0 把界面改成页面状态机：**首页 → 运行中 → 结果 �
 
 - 首次点开始整理时如果还没选择模型，Lexi 会打开“选择整理模型”页；**不会自动替你选**。
 - 列表来自 DSH 运行时实际注册的模型（DeepSeek 账号、Token Plan 等按来源分组显示）。不写死模型名，只读当前目录。
+- DSH 刚启动/更新时模型目录可能尚未加载完：Lexi 会自动重试 2 次并等待列表稳定；读取失败时保留上次的模型目录缓存，仍可看到上次的模型。
 - 选中后保存到 `.llmwiki/lexi_config.json` 的 `model_selection`：provider、model、默认思考档位和显示名，**不含任何凭据**。重启继续沿用，只有你手动再选才改变。
 - 上次选的模型不在当前目录时，首页显示“当前不可用”，不会悄悄换模型或删除记录；打开列表重新选即可。
 - 模型名右侧小箭头 `⌄` 是入口。每行显示模型来源和默认思考档位；仅一个模型带 `（推荐）`，鼠标悬停在该标记上会显示推荐理由。

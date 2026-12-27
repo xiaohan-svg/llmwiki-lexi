@@ -77,7 +77,7 @@ class ProgressToolTests(unittest.TestCase):
 
 class UpdaterVersionTests(unittest.TestCase):
     def test_module_versions_match_after_update(self) -> None:
-        self.assertEqual(lexi_update.APP_VERSION, "0.5.0")
+        self.assertEqual(lexi_update.APP_VERSION, "0.5.1")
 
     def test_active_job_round_trip_and_heartbeat_expiry(self) -> None:
         import time

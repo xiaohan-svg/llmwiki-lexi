@@ -839,6 +839,11 @@ class LexiWindow(LexiApp):
             except Exception:
                 pass
         options = lexi_models.catalog_options(self.model_catalog)
+        if not options and self._model_error:
+            cached = lexi_models.load_catalog(VAULT)
+            if cached and lexi_models.catalog_options(cached):
+                self.model_catalog = cached
+                options = lexi_models.catalog_options(cached)
         assessment = self._assessment
         if assessment is not None:
             if assessment.level == "none":
@@ -852,7 +857,11 @@ class LexiWindow(LexiApp):
         if not options:
             hint = "还没有可显示的模型。请确认 DSH 已登录并能正常选择模型，然后点左下角刷新。"
             if self._model_error:
-                hint = "无法读取 DSH 模型目录：" + self._model_error
+                hint = (
+                    "暂时无法读取 DSH 模型目录："
+                    + self._model_error
+                    + "\n如果 DSH 刚启动或更新，稍等几秒后再点“刷新模型列表”。"
+                )
             self._label(self.models_list, hint, size=12, color=MUTED, wrap=420).pack(fill="x", pady=24, padx=8)
             return
         recommendation = lexi_models.recommend_model(self.model_catalog, assessment) if assessment is not None else None

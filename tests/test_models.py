@@ -105,6 +105,19 @@ class CatalogTests(unittest.TestCase):
         account = lexi_models.find_option(catalog, "deepseek-account", "deepseek-flash")
         self.assertEqual(lexi_models.default_effort_for(account), "high")
 
+    def test_error_summary_keeps_real_error_not_node_version(self) -> None:
+        stderr = "node:internal/modules/cjs/loader:1575\n  throw err;\n  ^\nError: Cannot find module '@deepseek-ai/missing'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1575:15)\nNode.js v24.22.3\n"
+        summary = lexi_models.summarize_dsh_error("", stderr)
+        self.assertIn("Cannot find module", summary)
+        self.assertNotIn("Node.js v", summary)
+        self.assertNotIn("at Module._resolveFilename", summary)
+
+    def test_probe_source_waits_for_stable_model_catalog(self) -> None:
+        source = lexi_models.PROBE_PLUGIN_SOURCE
+        self.assertIn("stableScans", source)
+        self.assertIn("groups.length > 0", source)
+        self.assertIn("listModels", source)
+
 
 class PersistenceTests(unittest.TestCase):
     def test_selection_round_trip_preserves_other_config(self) -> None:

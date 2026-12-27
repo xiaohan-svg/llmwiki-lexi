@@ -2,6 +2,19 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.5.1 — 2026-12-27
+
+### Fixed
+
+- 模型目录探针现在等到 provider 与模型列表连续稳定后才返回；修复 DSH 刚启动/更新时只拿到尚未加载完的 provider 列表，从而报“没有检测到任何可用模型”的竞态。
+- 模型目录读取失败会自动重试 2 次（短暂退避），并保留上次的 `.llmwiki/lexi_models.json` 缓存；有缓存时模型页仍显示上次的列表。
+- DSH 正在启动/更新时 `--dump-config` 失败的错误摘要不再只显示最后一行 `Node.js v24.22.3`：会提取 `Error / Cannot / ENOENT` 等有用行，并提示稍等后再点“刷新模型列表”。
+- 模型页遇到读取失败且有缓存时继续列出缓存模型，不再把整页变成一条错误；错误提示会区分“暂时失败，可刷新重试”。
+
+### Verified
+
+- 在实际 DSH `0.3.0-rc.5` 组合下连续 5 次探测稳定得到 DeepSeek 账号 2 个 + Token Plan 13 个模型，单次约 4–5 秒；此前的探测会在空目录和完整目录之间随机失败。
+
 ## 0.5.0 — 2026-12-27
 
 ### Added
@@ -54,13 +67,13 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.5.0）
+## 升级指南（0.2.2 及更早 → 0.5.1）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.0；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.1；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.0.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.5.0`，不要复用旧安装包。
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.1.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.5.1`，不要复用旧安装包。
 4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
    - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`（0.5.0 新增）
@@ -81,7 +94,8 @@ xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.0`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.1`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.5.0 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.5.1`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

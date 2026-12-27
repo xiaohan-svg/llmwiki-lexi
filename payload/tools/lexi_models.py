@@ -33,7 +33,10 @@ export const inject = ['llm'];
 
 export function apply(ctx) {
   const started = Date.now();
+  let done = false;
   const finish = (value) => {
+    if (done) return;
+    done = true;
     try {
       const target = process.env.LEXI_MODEL_PROBE_OUT;
       const temporary = target + '.tmp';
@@ -41,12 +44,18 @@ export function apply(ctx) {
       renameSync(temporary, target);
     } catch (_) {}
   };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const run = async () => {
     try {
-      for (let attempt = 0; attempt < 80 && Date.now() - started < 20000; attempt++) {
+      let previousSignature = '';
+      let stableScans = 0;
+      let lastGroups = [];
+      let lastFailures = [];
+      while (Date.now() - started < 15000) {
         const providers = ctx.llm.listProviders();
         if (providers.length > 0) {
-          const out = { groups: [], failures: [] };
+          const groups = [];
+          const failures = [];
           for (const provider of providers) {
             try {
               const models = await ctx.llm.listModels(provider.id);
@@ -58,7 +67,7 @@ export function apply(ctx) {
                   info = await ctx.llm.resolveModelInfo(provider.id, model.id);
                   reasoning = info && info.reasoning ? info.reasoning : null;
                 } catch (_) {}
-                const entry = {
+                entries.push({
                   id: model.id,
                   name: model.name,
                   description: model.description ?? null,
@@ -66,20 +75,35 @@ export function apply(ctx) {
                   input_modalities: (info && info.inputModalities) || model.inputModalities || null,
                   context_window: info && info.context ? info.context.contextWindow : null,
                   default_max_tokens: info ? info.defaultMaxTokens ?? null : null,
-                };
-                entries.push(entry);
+                });
               }
-              out.groups.push({ id: provider.id, name: provider.name, models: entries });
+              if (entries.length > 0) groups.push({ id: provider.id, name: provider.name, models: entries });
             } catch (error) {
-              out.failures.push({ id: provider.id, name: provider.name, message: String(error) });
+              failures.push({ id: provider.id, name: provider.name, message: String(error) });
             }
           }
-          finish(out);
-          return;
+          lastGroups = groups;
+          lastFailures = failures;
+          const providerIds = providers.map((provider) => provider.id).sort().join(',');
+          const signature = providerIds + '||' + JSON.stringify(groups.map((group) => [group.id, group.models.map((model) => model.id)]));
+          if (groups.length > 0 && signature === previousSignature) {
+            stableScans += 1;
+            if (stableScans >= 2) {
+              finish({ groups, failures });
+              return;
+            }
+          } else {
+            stableScans = 0;
+          }
+          previousSignature = signature;
         }
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await sleep(350);
       }
-      finish({ groups: [], failures: [], error: 'no providers detected before timeout' });
+      finish({
+        groups: lastGroups,
+        failures: lastFailures,
+        error: lastGroups.length > 0 ? 'model catalog did not stabilize before timeout' : 'no usable models appeared before timeout',
+      });
     } catch (error) {
       finish({ error: String((error && error.stack) || error) });
     }
@@ -100,6 +124,26 @@ _MODEL_PATH_RE = re.compile(r"^[A-Za-z0-9._:+/@-]+$")
 
 class ModelCatalogError(RuntimeError):
     """模型目录无法从 DSH 获取时抛出的人类可读错误。"""
+
+
+def summarize_dsh_error(stdout: str, stderr: str, limit: int = 600) -> str:
+    """从 Node/DSH 堆栈里提取有用的错误行，不把最后一行 Node 版本号当错误。"""
+    text = "\n".join(part for part in (stderr or "", stdout or "") if part)
+    cleaned: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line == "^" or line.startswith("at ") or line == "throw err;":
+            continue
+        if line.startswith("Node.js v"):
+            continue
+        cleaned.append(line)
+    preferred = [
+        line
+        for line in cleaned
+        if any(word in line.lower() for word in ("error", "cannot", "enoent", "eacces", "failed"))
+    ]
+    chosen = preferred[:3] if preferred else cleaned[:3]
+    return " | ".join(chosen)[:limit]
 
 
 @dataclass(frozen=True)

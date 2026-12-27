@@ -209,8 +209,12 @@ def _dsh_launch_context() -> tuple[list[str], dict[str, str], Path]:
     return command, env, dsh_home
 
 
-def detect_available_models(timeout: float = 30.0) -> dict:
-    """只读探测 DSH 当前实际注册的模型目录；不调用模型、不输出凭据。"""
+def _summarize_dsh_problem(stdout: str, stderr: str, limit: int = 600) -> str:
+    """保留旧名字给内部调用；具体清理逻辑放在不依赖 GUI 的 lexi_models 里。"""
+    return lexi_models.summarize_dsh_error(stdout, stderr, limit)
+
+
+def _detect_models_once(timeout: float) -> dict:
     command, env, dsh_home = _dsh_launch_context()
     try:
         dump = subprocess.run(
@@ -221,16 +225,19 @@ def detect_available_models(timeout: float = 30.0) -> dict:
             encoding="utf-8",
             errors="replace",
             capture_output=True,
-            timeout=90,
+            timeout=45,
             creationflags=CREATE_NO_WINDOW,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise lexi_models.ModelCatalogError(f"无法读取 DSH 当前组合：{exc}") from exc
-    if dump.returncode != 0:
-        detail = (dump.stderr or dump.stdout or "").strip().splitlines()
+    except subprocess.TimeoutExpired as exc:
         raise lexi_models.ModelCatalogError(
-            "DSH 当前组合无法读取："
-            + (detail[-1] if detail else f"退出码 {dump.returncode}")
+            "读取 DSH 当前组合超时；DSH 可能正在启动或更新，请稍后点“刷新模型列表”。"
+        ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise lexi_models.ModelCatalogError(f"无法启动 DSH headless：{exc}") from exc
+    if dump.returncode != 0:
+        detail = _summarize_dsh_problem(dump.stdout, dump.stderr)
+        raise lexi_models.ModelCatalogError(
+            "DSH 当前组合无法读取：" + (detail or f"退出码 {dump.returncode}")
         )
     desktop_patch = dsh_home / "profiles" / "desktop" / "cordis.patch.yml"
     try:
@@ -245,6 +252,25 @@ def detect_available_models(timeout: float = 30.0) -> dict:
         overlay,
         timeout=timeout,
     )
+
+
+def detect_available_models(timeout: float = 20.0, attempts: int = 2) -> dict:
+    """只读探测 DSH 当前实际注册的模型目录；不调用模型、不输出凭据。
+
+    DSH 刚启动/更新时，模型 provider 可能还在注册中；短暂重试两次，
+    避免用户刚打开 Lexi 就看到“没有模型”。目录探针本身也会等模型列表稳定。
+    """
+    last_error: Exception | None = None
+    for attempt in range(max(1, int(attempts))):
+        try:
+            return _detect_models_once(timeout=timeout)
+        except lexi_models.ModelCatalogError as exc:
+            last_error = exc
+            if attempt + 1 < max(1, int(attempts)):
+                time.sleep(1.2 * (attempt + 1))
+    if isinstance(last_error, lexi_models.ModelCatalogError):
+        raise last_error
+    raise lexi_models.ModelCatalogError("没有检测到可用的 DSH 模型。")
 
 
 @dataclass
