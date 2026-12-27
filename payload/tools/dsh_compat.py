@@ -298,6 +298,15 @@ def explain_headless_error(text: str) -> str:
         )
     if "ACCOUNT_TOKEN_REJECTED" in value or "ACCOUNT_UNAUTHORIZED" in value:
         return "DSH 桌面端的 DeepSeek 账号授权已失效，请重新登录后再试。"
+    if (
+        "AUTH: Authentication Fails" in value
+        or "Invalid API Key" in value
+        or "invalid_api_key" in value.lower()
+    ):
+        return (
+            "DeepSeek API Key 被服务端拒绝（invalid）。请确认 DSH 中保存的 API Key 仍然有效；"
+            "如果只在普通权限下出现，请在 Lexi 设置或弹窗里申请管理员权限并重启后再试。"
+        )
     if "MISSING_CREDENTIAL" in value:
         return "当前 provider 缺少凭据：请确认 DeepSeek API Key 已保存在 DSH，或让 provider 与桌面端保持一致。"
     if "NO_ADAPTER" in value:

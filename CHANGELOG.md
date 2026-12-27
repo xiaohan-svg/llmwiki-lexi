@@ -2,6 +2,19 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.5.2 — 2026-12-27
+
+### Added
+
+- Windows 管理员权限提示：Lexi 以普通权限启动时会弹出“需要管理员权限”窗口，可点“以管理员身份重启”触发 Windows UAC；设置页也会显示当前运行权限并提供申请入口。
+- 整理失败且错误是 `AUTH: Authentication Fails / API key invalid` 一类的凭据认证失败时，如果当前不是管理员，会自动弹出权限申请窗口（仍可取消）。普通权限下 DSH 可能读不到已保存的 API Key，这个窗口用于先尝试管理员权限，而不是直接重复失败。
+- 初始化 UAC 重启使用同一个 Python 解释器与 `tools/dsh_wiki_button.py`，带着库目录；不会修改模型选择、配置或知识库。
+
+### Notes
+
+- 管理员权限是否必需取决于这台电脑上 DSH 保存凭据的方式；如果普通权限本来能正常调用，可以直接“暂不”。取消 UAC 后 Lexi 仍可继续以普通权限使用。
+- 要应用管理员权限，需要重启 Lexi；升级到 0.5.2 后请正常关闭并重新打开一次。
+
 ## 0.5.1 — 2026-12-27
 
 ### Fixed
@@ -67,16 +80,16 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.5.1）
+## 升级指南（0.2.2 及更早 → 0.5.2）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.1；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.2；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.1.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.5.1`，不要复用旧安装包。
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.2.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.5.2`，不要复用旧安装包。
 4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
-   - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`（0.5.0 新增）
+   - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`、`lexi_admin.py`（0.5.x 新增）
    - `lexi_jobs.py`、`dsh_compat.py`、`lexi_update.py`、`doctor.py`
    - `quality_cases.json`、`lexi_quality.py`（质量回归集，可选）
 5. 重新双击桌面上的 Lexi 快捷方式。首页“整理模型”一行应显示 `选择整理模型 ⌄`；第一次开始整理前要先选一个模型。
@@ -94,8 +107,8 @@ xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.1`，重启即可（0.5.0 起更新入口移到“设置”）。
-- **0.5.0 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.5.1`，重启即可。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.2`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.5.0–0.5.1 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.5.2`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

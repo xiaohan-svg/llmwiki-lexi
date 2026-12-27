@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，不处理账号登录，也不做跨平台支持。
 
-当前包版本：**0.5.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.5.2**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.5.1.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.5.2.zip`，解压后双击 `install.cmd`。下面“使用”一节介绍完整参数。
 
 ## 前提
 
@@ -70,7 +70,7 @@ Lexi 0.5.0 起，打开右下角 `设置` → `自更新`：
 .\.llmwiki\venv\Scripts\python.exe tools\lexi_update.py --apply
 ```
 
-0.3.0–0.4.1 的 `检查更新` 在旧窗口右下角，可以直接更新到 0.5.1；0.5.0 在“设置 → 自更新”。0.2.2 及更早的库没有这个按钮，需要按旧方式手动更新一次到 0.5.1；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
+0.3.0–0.4.1 的 `检查更新` 在旧窗口右下角，可以直接更新到 0.5.2；0.5.0 起在“设置 → 自更新”。0.2.2 及更早的库没有这个按钮，需要按旧方式手动更新一次到 0.5.2；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
 
 ## 整理任务可观测与回滚
 
@@ -92,6 +92,15 @@ Lexi 0.5.0 把界面改成页面状态机：**首页 → 运行中 → 结果 �
 - 模型名右侧小箭头 `⌄` 是入口。每行显示模型来源和默认思考档位；仅一个模型带 `（推荐）`，鼠标悬停在该标记上会显示推荐理由。
 - 推荐按当前待整理来源数量、字数/文件大小、图片和 lint 状态估算轻量/中等/繁重后给出；建议会随任务变化，但不会改你已保存的模型。当前是保守规则版，后续会用质量回归集校准。
 - 成功整理后，“结果”页的 `查看本次知识地图` 会比较任务前后的 wiki 页面和双链：白色为新增页面、浅灰为更新、暗灰为相邻已有页面，亮线为新增双链。它在 `.llmwiki/knowledge-maps/` 保存 JSON，不写进 wiki 本身，也不是 AI 的思考过程。
+
+## 管理员权限
+
+部分 Windows 电脑上，Lexi 需要以管理员身份运行才能读取 DSH 保存的 API Key / 登录凭据；普通权限下整理会报 `AUTH: Authentication Fails`、`API key: **** is invalid` 或 401，并自动回滚。
+
+- Lexi 0.5.2 起，以普通权限启动会弹出“需要管理员权限”窗口；点 `以管理员身份重启` 会触发 Windows UAC。选择“是”后 Lexi 会以管理员权限重新打开，模型选择和知识库保持不变。
+- 设置页 → `运行权限` 会显示当前是否管理员，并可再次点 `申请管理员权限`。
+- 如果普通权限下本来可以正常使用，可在弹窗点“暂不”；但再次出现凭据认证失败时，结果页上方会再次弹出该申请窗口。
+- 申请管理员权限只重新启动 Lexi（同一个 Python 解释器、同一个 `tools/dsh_wiki_button.py`），不修改 DSH profile，不读取或复制任何凭据。
 
 ## 自检
 

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import queue
+import os
 import threading
 import time
 import tkinter as tk
@@ -20,6 +21,7 @@ import customtkinter as ctk
 
 import dsh_compat
 import dsh_sync
+import lexi_admin
 import lexi_graph
 import lexi_jobs
 import lexi_models
@@ -87,6 +89,9 @@ class LexiWindow(LexiApp):
         self._map_side_text: ctk.CTkTextbox | None = None
         self._current_map_data: dict | None = None
         self._model_rows: list[tuple[dict, ctk.CTkFrame]] = []
+        self._admin_dialog: ctk.CTkToplevel | None = None
+        self._admin_prompted = False
+        self._is_admin = lexi_admin.is_admin()
         super().__init__(root)
 
     # ------------------------------------------------------------------
@@ -154,6 +159,7 @@ class LexiWindow(LexiApp):
             self.root.update_idletasks()
             enable_window_rounding(self.root)
             self._focus()
+            self.root.after(350, self._maybe_prompt_admin)
         except Exception:
             pass
 
@@ -1126,6 +1132,21 @@ class LexiWindow(LexiApp):
         self.settings_model_hint = self._label(outer, "", size=10, color=MUTED, wrap=460)
         self.settings_model_hint.pack(fill="x", pady=(5, 0))
 
+        admin_row = ctk.CTkFrame(outer, fg_color=BG, corner_radius=0)
+        admin_row.pack(fill="x", pady=(10, 0))
+        self.admin_status_label = self._label(admin_row, "", size=11, color=MUTED, wrap=300)
+        self.admin_status_label.pack(side="left")
+        self.admin_request_button = self._text_button(
+            admin_row,
+            "申请管理员权限",
+            self._on_admin_request_click,
+            width=112,
+            height=30,
+            color=TEXT,
+        )
+        self.admin_request_button.pack(side="right")
+        self._refresh_admin_ui()
+
         block = ctk.CTkFrame(outer, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER)
         block.pack(fill="x", pady=(16, 0))
         block_inner = ctk.CTkFrame(block, fg_color=SURFACE, corner_radius=0)
@@ -1174,6 +1195,143 @@ class LexiWindow(LexiApp):
             return
         self._model_return_page = "settings"
         self._open_models_page()
+
+    # ------------------------------------------------------------------
+    # 管理员权限
+    # ------------------------------------------------------------------
+
+    def _refresh_admin_ui(self) -> None:
+        if not hasattr(self, "admin_status_label"):
+            return
+        try:
+            if self._is_admin:
+                self.admin_status_label.configure(text="运行权限：管理员")
+                self.admin_request_button.configure(text="已具备管理员权限", state="disabled")
+            else:
+                self.admin_status_label.configure(text="运行权限：普通权限")
+                self.admin_request_button.configure(text="申请管理员权限", state="normal")
+        except Exception:
+            pass
+
+    def _maybe_prompt_admin(self) -> None:
+        """非管理员启动时弹一次申请窗口；环境变量仅供自动化测试跳过 UAC 弹窗。"""
+        if self._is_admin or self._admin_prompted:
+            return
+        if os.environ.get("LEXI_SKIP_ADMIN_PROMPT") == "1":
+            return
+        self._admin_prompted = True
+        self._show_admin_dialog()
+
+    def _on_admin_request_click(self) -> None:
+        if self._is_admin:
+            return
+        self._show_admin_dialog()
+
+    def _show_admin_dialog(self) -> None:
+        if self._admin_dialog is not None and self._admin_dialog.winfo_exists():
+            try:
+                self._admin_dialog.lift()
+                self._admin_dialog.focus_force()
+            except Exception:
+                pass
+            return
+        win = ctk.CTkToplevel(self.root)
+        self._admin_dialog = win
+        win.title("Lexi · 需要管理员权限")
+        win.configure(fg_color=BG)
+        win.resizable(False, False)
+        try:
+            center_window(win, 500, 300)
+        except Exception:
+            win.geometry("500x300")
+        win.transient(self.root)
+        icon = current_icon_path()
+        if icon.is_file():
+            try:
+                win.iconbitmap(default=str(icon))
+            except Exception:
+                pass
+        outer = ctk.CTkFrame(win, fg_color=BG, corner_radius=0)
+        outer.pack(fill="both", expand=True, padx=26, pady=22)
+        self._label(outer, "需要管理员权限", size=20, weight="bold").pack(fill="x")
+        self._label(outer, lexi_admin.request_text(), size=12, wrap=440).pack(
+            fill="x", pady=(14, 0)
+        )
+        self._admin_status_label = self._label(
+            outer, "Windows 会弹出“用户账户控制”窗口，请选择“是”。", size=10,
+            color=MUTED, wrap=440, height=42,
+        )
+        self._admin_status_label.pack(fill="x", pady=(10, 0))
+        actions = ctk.CTkFrame(outer, fg_color=BG, corner_radius=0)
+        actions.pack(side="bottom", fill="x")
+        self._text_button(actions, "暂不", self._close_admin_dialog, width=62, height=36).pack(side="left")
+        self._admin_restart_button = ctk.CTkButton(
+            actions,
+            text="以管理员身份重启",
+            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+            fg_color=WHITE,
+            hover_color=WHITE_HOVER,
+            text_color="#111113",
+            text_color_disabled=DISABLED_TEXT,
+            corner_radius=18,
+            height=38,
+            width=170,
+            border_width=0,
+            command=self._relaunch_as_admin,
+        )
+        self._admin_restart_button.pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", self._close_admin_dialog)
+        try:
+            win.update_idletasks()
+            enable_window_rounding(win)
+            win.grab_set()
+            win.lift()
+            win.focus_force()
+        except Exception:
+            pass
+
+    def _close_admin_dialog(self) -> None:
+        win = getattr(self, "_admin_dialog", None)
+        self._admin_dialog = None
+        if win is not None:
+            try:
+                try:
+                    win.grab_release()
+                except Exception:
+                    pass
+                win.destroy()
+            except Exception:
+                pass
+
+    def _relaunch_as_admin(self) -> None:
+        if self.busy:
+            try:
+                self._admin_status_label.configure(
+                    text="当前有任务正在运行，请等待任务结束或取消后再切换管理员权限。",
+                    text_color=ERROR,
+                )
+            except Exception:
+                pass
+            return
+        try:
+            self._admin_restart_button.configure(state="disabled", text="正在申请管理员权限…")
+            self._admin_status_label.configure(text="正在等待 Windows 的确认…", text_color=MUTED)
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        ok, message = lexi_admin.request_elevation()
+        if ok:
+            self._close_admin_dialog()
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+            return
+        try:
+            self._admin_status_label.configure(text=message, text_color=ERROR)
+            self._admin_restart_button.configure(state="normal", text="以管理员身份重启")
+        except Exception:
+            pass
 
     def _refresh_update_ui(self) -> None:
         if not hasattr(self, "update_button"):
@@ -1807,6 +1965,13 @@ class LexiWindow(LexiApp):
         self._update_info()
         self._update_result_page()
         self._show_page("result")
+        if (
+            not success
+            and not self._is_admin
+            and lexi_admin.looks_like_auth_failure(report)
+        ):
+            # 普通权限下 DSH 可能读不到已保存的 API Key；失败后直接提供管理员重启入口。
+            self.root.after(350, self._show_admin_dialog)
 
     # ------------------------------------------------------------------
     # 关闭
@@ -1834,6 +1999,7 @@ class LexiWindow(LexiApp):
         self._hide_tooltip()
         self._close_text_dialog()
         self._close_map_window()
+        self._close_admin_dialog()
         try:
             self.root.destroy()
         except Exception:

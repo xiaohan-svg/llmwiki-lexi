@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Windows 管理员权限检测与 UAC 重新启动请求。
+
+Lexi 的 DSH 凭据读取在某些 Windows 安装上依赖管理员令牌（普通权限会报
+AUTH: Authentication Fails / API key invalid）。本模块只负责检测和请求
+Windows 的 runas 动词；它不修改文件、不读取任何凭据。
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SW_SHOWNORMAL = 1
+
+
+def is_admin() -> bool:
+    """当前进程是否以管理员令牌运行（非 Windows 返回 True）。"""
+    if os.name != "nt":
+        return True
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def default_script_path() -> Path:
+    """定位用于重启的 Lexi 入口脚本。"""
+    candidates = []
+    try:
+        candidates.append(Path(sys.argv[0]))
+    except Exception:
+        pass
+    # 实际从 dsh_wiki_button.main 启动时 argv[0] 是它；若在测试中被改写，则回退到同目录入口。
+    candidates.append(Path(__file__).resolve().with_name("dsh_wiki_button.py"))
+    for candidate in candidates:
+        try:
+            if candidate.suffix.lower() == ".py" and candidate.is_file():
+                return candidate.resolve()
+        except OSError:
+            continue
+    return (Path(__file__).resolve().with_name("dsh_wiki_button.py"))
+
+
+def build_elevation_command(
+    script_path: Path | None = None,
+    python_executable: Path | None = None,
+    extra_args: list[str] | None = None,
+) -> tuple[str, str, str]:
+    """返回 (Python 可执行文件, 参数字符串, 工作目录)，供 ShellExecuteW runas 使用。"""
+    script = Path(script_path).resolve() if script_path else default_script_path()
+    executable = Path(python_executable or sys.executable).resolve()
+    arguments = subprocess.list2cmdline([str(script), *(extra_args or [])])
+    try:
+        working_dir = str(script.parent.parent) if script.parent.name == "tools" else str(script.parent)
+    except Exception:
+        working_dir = str(Path.cwd())
+    return str(executable), arguments, working_dir
+
+
+def request_elevation(script_path: Path | None = None) -> tuple[bool, str]:
+    """弹出 Windows UAC，重新以管理员权限启动 Lexi。
+
+    返回 (是否已启动新进程, 错误提示)。用户取消/策略禁止时不会抛出异常。
+    """
+    if os.name != "nt":
+        return False, "当前系统不是 Windows，无需申请管理员权限。"
+    executable, arguments, working_dir = build_elevation_command(script_path=script_path)
+    try:
+        result = int(
+            ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",
+                executable,
+                arguments,
+                working_dir,
+                SW_SHOWNORMAL,
+            )
+        )
+    except Exception as exc:
+        return False, f"无法弹出管理员权限请求：{exc}"
+    if result > 32:
+        return True, ""
+    if result == 5:
+        return False, "管理员权限被拒绝（Windows 返回访问被拒绝，错误码 5）。"
+    if result == 1223:
+        return False, "已取消管理员权限申请。没有管理员权限时，整理可能因无法读取 DSH 凭据而失败。"
+    return False, f"没有取得管理员权限（Windows 返回码 {result}）。"
+
+
+def request_text() -> str:
+    return (
+        "Lexi 需要以管理员身份运行，才能读取 DSH 保存的 API Key / 登录凭据。"
+        "普通权限下整理时可能报 AUTH: Authentication Fails 或 API key invalid。\n\n"
+        "以管理员身份重启不会更改你的模型选择、知识库或个人文件。"
+        "Windows 会弹出用户账户控制（UAC），请选择“是”。"
+    )
+
+
+def looks_like_auth_failure(text: str) -> bool:
+    """识别 DSH 对 DeepSeek API Key / 账号凭据的认证失败，提示管理员权限。"""
+    value = (text or "").lower()
+    hints = (
+        "authentication fails",
+        "api key:",
+        "api key is invalid",
+        "invalid_api_key",
+        "invalid api key",
+        "account_sign_in_required",
+        "account_token_rejected",
+    )
+    return any(hint in value for hint in hints)

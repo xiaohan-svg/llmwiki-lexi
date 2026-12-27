@@ -46,6 +46,7 @@ def make_release_zip(path: Path, version: str = "9.9.9") -> None:
         "llmwiki-mvp/payload/tools/lexi_retry.py": "def classify_error(text):\n    return 'fatal'\n",
         "llmwiki-mvp/payload/tools/lexi_graph.py": "def build_map(before, after, *, job_id=''):\n    return {}\n",
         "llmwiki-mvp/payload/tools/lexi_ui.py": "# new page ui\n",
+        "llmwiki-mvp/payload/tools/lexi_admin.py": "def is_admin():\n    return True\n",
         "llmwiki-mvp/payload/tools/assets/new.txt": "new asset\n",
     }
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:

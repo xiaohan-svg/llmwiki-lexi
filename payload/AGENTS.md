@@ -43,6 +43,7 @@
 - `tools/lexi_retry.py`：失败分类（临时/致命）与校验失败后的修复提示。
 - `tools/lexi_graph.py`：读取 wiki 双链并生成任务前后的增量知识地图。
 - `tools/lexi_ui.py`：Lexi 页面式界面；`dsh_wiki_button.py` 的启动入口会加载它。
+- `tools/lexi_admin.py`：Windows 管理员权限检测、UAC 重启请求与凭据认证失败判断（只重启，不修改凭据）。
 - `tools/lexi_quality.py`、`tools/quality_cases.json`：知识质量回归的机械检查与合成用例（非知识来源）。
 - `templates/`：Obsidian 模板，用于新建页面。
 - `prompts/`：给 AI 的交互式、定时和自动整理提示词；`prompts/整理DSH对话.md` 和 `prompts/整理提交文件.md` 分别是 Lexi 对话整理按钮与文件提交按钮使用的 headless 指令。
