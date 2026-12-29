@@ -28,7 +28,7 @@ from pathlib import Path
 import dsh_compat
 import lexi_platform
 
-DOCTOR_VERSION = "0.6.0"
+DOCTOR_VERSION = "0.6.1"
 DEFAULT_HEADLESS_PROFILE = "headless"
 ACCOUNT_RECORD = "deepseek-account-platform/default"
 DSH_APP_NAME = lexi_platform.current().dsh_exe_name

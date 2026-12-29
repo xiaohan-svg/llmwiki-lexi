@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-APP_VERSION = "0.5.3"
+APP_VERSION = "0.6.1"
 REPOSITORY = "xiaohan-svg/llmwiki-lexi"
 RELEASES_API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{REPOSITORY}/releases"
@@ -315,6 +315,10 @@ def extract_update_zip(
         "lexi_graph.py",
         "lexi_ui.py",
         "lexi_admin.py",
+        "lexi_instance.py",
+        "lexi_batches.py",
+        "lexi_sources.py",
+        "lexi_platform.py",
     )
     missing = [name for name in required if not (staging_root / name).is_file()]
     if missing or copied == 0:

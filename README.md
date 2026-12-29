@@ -4,11 +4,11 @@
 
 它不安装 Obsidian 和 DSH，也不处理账号登录；Linux 暂未提供正式安装脚本。
 
-当前包版本：**0.6.0**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
+当前包版本：**0.6.1**。源码仓库：[xiaohan-svg/llmwiki-lexi](https://github.com/xiaohan-svg/llmwiki-lexi)。
 
 ## 下载
 
-普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.6.0.zip`。Windows 解压后双击 `install.cmd`；macOS 解压后在终端运行 `bash install.sh`。下面“使用”一节介绍完整参数。
+普通用户请到 [GitHub Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest) 下载 `llmwiki-mvp-0.6.1.zip`。Windows 解压后双击 `install.cmd`；macOS 解压后在终端运行 `bash install.sh`。下面“使用”一节介绍完整参数。
 
 ## 前提
 
@@ -104,7 +104,7 @@ Lexi 0.5.0 起，打开右下角 `设置` → `自更新`：
 .\.llmwiki\venv\Scripts\python.exe tools\lexi_update.py --apply
 ```
 
-0.3.0–0.4.1 的 `检查更新` 在旧窗口右下角，可以直接更新到 0.6.0；0.5.0 起在“设置 → 自更新”。0.2.2 及更早的库没有这个按钮，需要按旧方式手动更新一次到最新版；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
+0.3.0–0.4.1 的 `检查更新` 在旧窗口右下角，可以直接更新到 0.6.1；0.5.0 起在“设置 → 自更新”。0.2.2 及更早的库没有这个按钮，需要按旧方式手动更新一次到最新版；完整步骤见 [CHANGELOG 升级指南](CHANGELOG.md)。之后就可以在 Lexi 内一键更新。
 
 ## 整理任务可观测与回滚
 

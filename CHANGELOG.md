@@ -2,6 +2,20 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.6.1 — 2026-12-29
+
+### Fixed
+
+- **重新打包 v0.6.0 的 Release 安装包**：原资产错误地只含 `payload/` 内容（47 个文件，没有 `install.sh`、`install.cmd`、`bootstrap.py`、`VERSION`，也没有外层目录），按 Release 说明运行 `bash install.sh` 会找不到文件。v0.6.1 的 zip 恢复为完整安装包结构（`llmwiki-mvp/install.sh`、`install.cmd`、`bootstrap.py`、`payload/` 等），并修正 macOS 安装说明的路径。
+- 修复版本不同步：`VERSION`/`doctor.py` 为 0.6.0，但 `lexi_update.APP_VERSION` 与 `bootstrap.VERSION` 仍为 0.5.3，导致 CI 失败，自更新也可能判断错误。现在统一为 0.6.1。
+- 自更新必需文件清单补上 `lexi_instance.py`、`lexi_batches.py`、`lexi_sources.py`、`lexi_platform.py`，避免不完整的更新包覆盖现有 `tools/`。
+- README 与 `payload/README.md` 补上 macOS 前提、`bash install.sh` 安装步骤、macOS Python 3.12+、无需管理员权限、以及 Linux 暂无正式安装脚本的限制；更正了旧的“只支持 Windows”和 0.5.3 版本号。
+
+### Notes
+
+- 本次是打包/版本/文档修复，不改变 macOS 适配逻辑本身；macOS 仍未在真实 Mac 上完成端到端验证，CI 只在 Windows runner 上跑单元测试。
+- v0.6.0 的 Release 与 tag 保留为历史，但建议所有用户使用 v0.6.1。
+
 ## 0.6.0 — 2026-12-29
 
 ### Added
@@ -121,13 +135,13 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.5.3）
+## 升级指南（0.2.2 及更早 → 0.6.1）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.3；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.6.1；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.3.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.5.3`，不要复用旧安装包。
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.6.1.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.6.1`，不要复用旧安装包。
 4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
    - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`、`lexi_admin.py`（0.5.x 新增）
@@ -148,8 +162,8 @@ xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.3`，重启即可（0.5.0 起更新入口移到“设置”）。
-- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.5.3`，重启即可。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.6.1`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.6.1`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

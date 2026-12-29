@@ -47,6 +47,10 @@ def make_release_zip(path: Path, version: str = "9.9.9") -> None:
         "llmwiki-mvp/payload/tools/lexi_graph.py": "def build_map(before, after, *, job_id=''):\n    return {}\n",
         "llmwiki-mvp/payload/tools/lexi_ui.py": "# new page ui\n",
         "llmwiki-mvp/payload/tools/lexi_admin.py": "def is_admin():\n    return True\n",
+        "llmwiki-mvp/payload/tools/lexi_instance.py": "def acquire_single_instance(vault):\n    return True\n",
+        "llmwiki-mvp/payload/tools/lexi_batches.py": "BATCH_MAX_SOURCES = 2\n",
+        "llmwiki-mvp/payload/tools/lexi_sources.py": "def prepare_sources(vault, paths):\n    return None\n",
+        "llmwiki-mvp/payload/tools/lexi_platform.py": "PLATFORM = 'test'\n",
         "llmwiki-mvp/payload/tools/assets/new.txt": "new asset\n",
     }
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
