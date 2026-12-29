@@ -2,7 +2,7 @@
 
 本库按 [lucasastorian/llmwiki](https://github.com/lucasastorian/llmwiki) 的方法搭建：把原始资料放在只读的 `sources/`，由 AI 编译和维护 `wiki/`，用脚注追溯来源，用 Obsidian 双链形成知识图谱。
 
-这是一个干净的初始库，没有预置的个人来源、主题或知识页。安装程序已经准备好像这边需要的基础环境：
+这是一个干净的初始库，没有预置的个人来源、主题或知识页。**Windows 安装器**会自动准备好下面的基础环境；**macOS 的 `install.sh`** 会复制本模板、创建 `.llmwiki/venv`、安装依赖并初始化 DSH 归档基线、生成 `lexi.sh`，但不会自动注册 Obsidian 或修改 DSH profile。
 
 - Obsidian 库已经创建；用 Obsidian 打开即可。
 - `dsh-obsidian` 插件已安装到 DSH 桌面 profile，并绑定到本库。
@@ -23,6 +23,8 @@
    .\.llmwiki\venv\Scripts\python.exe tools\llmwiki.py scan
    .\.llmwiki\venv\Scripts\python.exe tools\llmwiki.py lint
    ```
+
+   macOS 使用 `.llmwiki/venv/bin/python tools/llmwiki.py scan` / `lint`。
 
 5. 对 DSH agent 说：
 
@@ -158,14 +160,16 @@ Lexi 每次调用 headless 前会读取 DSH 当前实际组合和桌面 profile 
 .\.llmwiki\venv\Scripts\python.exe tools\doctor.py --probe-model
 ```
 
+macOS 使用 `.llmwiki/venv/bin/python tools/doctor.py`（同样可加 `--probe-model`）。
+
 默认只检查本地配置；`--probe-model` 会通过 DSH headless 发送一个极小的 `READY` 请求来验证登录和模型线路。它会检查 Lexi 已选整理模型、DSH、Obsidian、provider 配置是否会被继承、DSH 当前组合是否禁用了存储凭据、Lexi 兼容层是否可用、`dsh-obsidian` 绑定、快捷方式、Lexi 依赖和 wiki lint。
 
 ## 运行环境
 
-- Windows 10/11。
+- Windows 10/11 或 macOS。
 - Obsidian 桌面端。
 - DSH 桌面端已配置可用模型：DeepSeek 账号、DeepSeek API Key，或 qwen 等 pi-ai provider；第三方 provider 的 API Key 需已保存在 DSH 中。Lexi 0.5.0 起让你在模型列表里选一个并记住，不再每次跟随桌面端默认。
-- Python 3.14+；安装程序会把 Lexi 的依赖装进 `.llmwiki/venv`。
+- Windows 安装器要求 Python 3.14+；macOS `install.sh` 查找 Python 3.12+。两者都会把 Lexi 依赖装进 `.llmwiki/venv`。
 - Lexi 依赖 `customtkinter`、`tkinterdnd2` 和 `Pillow`。
 
 如果桌面快捷方式的图标显示为空白，请确认快捷方式图标指向 `%LOCALAPPDATA%\Lexi\lexi.ico`，并刷新 Windows 图标缓存。
