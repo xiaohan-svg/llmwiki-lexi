@@ -69,17 +69,6 @@ LAST_RUN_FILE = VAULT / ".llmwiki" / "lexi_last_run.json"
 ASSET_DIR = APP_DIR / "assets" / "lexi"
 ASSET_ICON_ICO = ASSET_DIR / "lexi-icon.ico"
 
-_local_app_data = os.environ.get("LOCALAPPDATA")
-LOCAL_APP_DIR = (
-    Path(_local_app_data) / "Lexi"
-    if _local_app_data
-    else Path.home() / ".local" / "share" / "Lexi"
-)
-LOCAL_ICON_ICO = LOCAL_APP_DIR / "lexi.ico"
-
-FONT_UI = "Microsoft YaHei UI"
-FONT_EN = "Segoe UI"
-
 # 平面暗色配色；主强调色为白色，参考 Apple 的留白、圆角与单色层次。
 BG = "#111113"
 SURFACE = "#1c1c1e"
@@ -107,13 +96,25 @@ ctk.set_appearance_mode("dark")
 sys.path.insert(0, str(APP_DIR))
 sys.dont_write_bytecode = True
 
+import lexi_platform  # noqa: E402
 import dsh_sync  # noqa: E402
+
+# 平台相关常量——模块导入时即确定，不会在运行时改变
+_PLATFORM = lexi_platform.current()
+LOCAL_APP_DIR = _PLATFORM.local_share_dir
+LOCAL_ICON_ICO = LOCAL_APP_DIR / "lexi.ico"
+FONT_UI = _PLATFORM.ui_font
+FONT_EN = _PLATFORM.title_font
+
 import dsh_compat  # noqa: E402
 import lexi_update  # noqa: E402
 import lexi_jobs  # noqa: E402
 import lexi_models  # noqa: E402
 import lexi_retry  # noqa: E402
 import lexi_graph  # noqa: E402
+import lexi_instance  # noqa: E402
+import lexi_batches  # noqa: E402
+import lexi_sources  # noqa: E402
 import llmwiki  # noqa: E402
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -126,56 +127,7 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def find_dsh_paths() -> tuple[Path, Path]:
     """定位安装目录中的 Electron 可执行文件和 headless CLI 脚本。"""
-    candidates: list[Path] = []
-
-    env_cli = os.environ.get("DSH_CLI")
-    if env_cli:
-        candidates.append(Path(env_cli))
-
-    which = shutil.which("dsh.cmd") or shutil.which("dsh")
-    if which:
-        candidates.append(Path(which))
-
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        candidates.append(
-            Path(local_app_data)
-            / "Programs"
-            / "DeepSeek Harness"
-            / "resources"
-            / "runtime"
-            / "cli"
-            / "bin"
-            / "dsh.cmd"
-        )
-
-    for cmd_path in candidates:
-        if not cmd_path.is_file():
-            continue
-        try:
-            resources = cmd_path.resolve().parents[3]
-        except IndexError:
-            continue
-        exe = resources.parent / "DeepSeek Harness.exe"
-        cli_js = (
-            resources
-            / "app.asar"
-            / "dsh"
-            / "node_modules"
-            / "@deepseek-ai"
-            / "dsh-desktop-host"
-            / "lib"
-            / "cli.js"
-        )
-        # cli_js 位于 app.asar 内，普通 Python 的 is_file() 看不到虚拟文件系统；
-        # 只需确认 Electron 可执行文件和 app.asar 存在，实际路径由 Electron 读取。
-        if exe.is_file() and (resources / "app.asar").is_file():
-            return exe, cli_js
-
-    raise RuntimeError(
-        "找不到 DeepSeek Harness 的 headless CLI。请确认 DSH 桌面端已安装，"
-        "或设置环境变量 DSH_CLI 指向 dsh.cmd。"
-    )
+    return lexi_platform.find_dsh_paths()
 
 
 def lexi_dsh_profile() -> str:
@@ -626,14 +578,13 @@ def format_stamp(value: object) -> str:
 
 
 def install_icon_copy() -> None:
-    """把图标部署到 Windows 资源管理器可稳定读取的本地应用目录。"""
+    """把图标部署到平台标准的本地应用目录。"""
+    global LOCAL_ICON_ICO
     try:
         if not ASSET_ICON_ICO.is_file():
             return
-        if LOCAL_ICON_ICO.is_file() and LOCAL_ICON_ICO.read_bytes() == ASSET_ICON_ICO.read_bytes():
-            return
-        LOCAL_APP_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ASSET_ICON_ICO, LOCAL_ICON_ICO)
+        deployed = lexi_platform.deploy_icon(ASSET_ICON_ICO)
+        LOCAL_ICON_ICO = deployed
     except OSError:
         pass
 
@@ -643,38 +594,25 @@ def current_icon_path() -> Path:
 
 
 def enable_window_rounding(window: object) -> None:
-    """让 Windows 11 的原生窗口外框跟随大圆角。失败时静默忽略。"""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-
-        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())  # type: ignore[attr-defined]
-        if not hwnd:
-            hwnd = window.winfo_id()  # type: ignore[attr-defined]
-        preference = ctypes.c_int(2)  # DWMWCP_ROUND
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            hwnd, 33, ctypes.byref(preference), ctypes.sizeof(preference)
-        )
-    except Exception:
-        pass
+    """应用平台特定的窗口圆角。macOS 已有原生圆角，无需操作。"""
+    lexi_platform.enable_window_rounding(window)
 
 
 def center_window(window: ctk.CTk | ctk.CTkToplevel, width: int, height: int) -> None:
-    """按逻辑尺寸设置窗口，并按物理屏幕尺寸居中（高 DPI 下位置不随 CTk 缩放）。"""
+    """按逻辑尺寸设置窗口并居中（跨平台，高 DPI 兼容）。"""
     try:
         if ScalingTracker is not None:
             scale = ScalingTracker.get_window_dpi_scaling(window)
         else:
             scale = 1.0
-        import ctypes
-
-        screen_w = ctypes.windll.user32.GetSystemMetrics(0)
-        screen_h = ctypes.windll.user32.GetSystemMetrics(1)
-        physical_w = round(width * scale)
-        physical_h = round(height * scale)
-        x = max(0, (screen_w - physical_w) // 2)
-        y = max(0, (screen_h - physical_h) // 2)
+    except Exception:
+        scale = 1.0
+    screen_w, screen_h = lexi_platform.get_screen_size()
+    physical_w = round(width * scale)
+    physical_h = round(height * scale)
+    x = max(0, (screen_w - physical_w) // 2)
+    y = max(0, (screen_h - physical_h) // 2)
+    try:
         window.geometry(f"{width}x{height}+{x}+{y}")
     except Exception:
         window.geometry(f"{width}x{height}")
@@ -1755,6 +1693,14 @@ class LexiApp:
             lexi_jobs.append_history(VAULT, record)
         except Exception:
             pass
+        try:
+            lexi_jobs.cleanup_job_backups(VAULT)
+        except Exception:
+            pass
+        try:
+            lexi_graph.cleanup_maps(VAULT)
+        except Exception:
+            pass
         self.messages.put(
             (
                 "done",
@@ -1771,7 +1717,7 @@ class LexiApp:
     def _begin_snapshot(self, job_id: str) -> lexi_jobs.JobSnapshot | None:
         snapshot = lexi_jobs.JobSnapshot(VAULT, job_id)
         try:
-            snapshot.create()
+            snapshot.create(include_sources=True)
         except OSError as exc:
             self._progress.event(f"创建任务前快照失败：{exc}", "warn")
             return None
@@ -1784,9 +1730,10 @@ class LexiApp:
             return "没有可用的任务前快照，未能自动回滚。"
         try:
             outcome = snapshot.restore()
+            source_outcome = snapshot.restore_sources()
         except Exception as exc:  # noqa: BLE001
             return f"自动回滚发生错误：{exc}"
-        errors = outcome.get("errors") or []
+        errors = list(outcome.get("errors") or []) + list(source_outcome.get("errors") or [])
         if errors:
             return "自动回滚未完成：" + "；".join(str(item) for item in errors)
         text = ""
@@ -1796,6 +1743,10 @@ class LexiApp:
             text += f"已恢复 {outcome['restored']} 个 wiki/状态文件。"
         if not text:
             text = "任务前没有可恢复的 wiki/状态文件。"
+        if source_outcome.get("restored"):
+            text += f"已恢复 {source_outcome['restored']} 个被改动的 sources 文件；"
+        if source_outcome.get("quarantined"):
+            text += f"已将 {source_outcome['quarantined']} 个任务中新增的可疑来源移入 .llmwiki/quarantine；"
         return text + f"（{reason}）"
 
     def _model_payload(self) -> dict[str, str] | None:
@@ -1832,6 +1783,12 @@ class LexiApp:
         log_header: str = "DSH 最终汇报",
         *,
         snapshot: lexi_jobs.JobSnapshot | None = None,
+        batch_sources: list[str] | None = None,
+        batch_index: int = 1,
+        batch_total: int = 1,
+        write_map: bool = True,
+        source_notes: dict[str, str] | None = None,
+        extra_prompt_notes: str = "",
     ) -> tuple[bool, str, str]:
         self.messages.put(("status", running_status))
         if not prompt_file.is_file():
@@ -1847,6 +1804,14 @@ class LexiApp:
         prompt = base_prompt + (
             lexi_models.adaptation_prompt(option) if option is not None else ""
         )
+        if batch_sources:
+            prompt += lexi_batches.prompt_addendum(
+                batch_sources,
+                batch_index,
+                batch_total,
+                source_notes=source_notes,
+                extra_notes=extra_prompt_notes,
+            )
         payload = self._model_payload()
         if selection is not None:
             self._progress.set(
@@ -1863,7 +1828,12 @@ class LexiApp:
         attempt_records: list[str] = []
         job_id = str(self._progress.snapshot().get("job_id") or "")
         self._last_map_path = ""
-        self._progress.set(max_attempts=max_attempts, attempt=1)
+        self._progress.set(
+            max_attempts=max_attempts,
+            attempt=1,
+            batch_index=batch_index,
+            batch_total=batch_total,
+        )
 
         def retry_block() -> str:
             if not attempt_records:
@@ -2006,17 +1976,89 @@ class LexiApp:
                     report += f"\n日志：{log_path}"
                 return False, status, report
 
-            self._progress.set(phase="verify", phase_label="正在校验 wiki 与来源台账…")
-            self._progress.event(f"第 {attempt} 次尝试模型已返回，开始校验 lint 与来源台账", "info")
+            self._progress.set(phase="verify", phase_label="正在校验 wiki、来源台账与 sources 完整性…")
+            self._progress.event(f"第 {attempt} 次尝试模型已返回，开始校验 lint、来源台账与 sources", "info")
+
+            # 来源硬校验：模型只允许写入 wiki/ 与台账，sources/ 必须逐字节保持任务前状态。
+            source_changes = snapshot.source_changes() if snapshot is not None else None
+            source_bad = bool(
+                source_changes
+                and any(source_changes[key] for key in ("changed", "removed", "added", "errors"))
+            )
+            if source_bad:
+                details: list[str] = []
+                for key, label in (("changed", "被修改"), ("removed", "被删除"), ("added", "被新增")):
+                    items = source_changes.get(key) or []
+                    if items:
+                        details.append(f"{label}：\n" + "\n".join(f"- {item}" for item in items))
+                for item in source_changes.get("errors") or []:
+                    details.append(f"- {item}")
+                self._progress.set(phase="verify", phase_label="发现 sources 被改动，正在恢复…")
+                rollback_note = self._rollback_after_failure(snapshot, "模型改动了只读 sources")
+                report = (
+                    "模型违反了 sources 只读保护，已自动回滚。\n\n"
+                    "--- 来源完整性违规 ---\n"
+                    + "\n".join(details)
+                    + "\n\n--- 自动回滚 ---\n"
+                    + rollback_note
+                    + retry_block()
+                )
+                log_path = write_job_log(
+                    job_id or "source-violation",
+                    "\n".join(preflight)
+                    + "\n=== sources 完整性违规 ===\n"
+                    + "\n".join(details)
+                    + "\n\n"
+                    + rollback_note
+                    + "\n"
+                    + "\n".join(attempt_records),
+                )
+                if log_path:
+                    report += f"\n日志：{log_path}"
+                return False, "模型改动了只读 sources，已自动回滚。", report
+
             post_lint, post_lint_text = lint_snapshot()
-            post_new, post_modified = pending_source_counts()
-            verified_ok = post_lint == 0 and post_new == 0 and post_modified == 0
+            batch_failure_note = ""
+            scope_label = "所有新增/变更来源"
+            source_summary = "所有来源已处理并标记。"
+            if batch_sources:
+                before_state: dict = {}
+                if snapshot is not None:
+                    state_backup = snapshot.root / "files" / ".llmwiki" / "state.json"
+                    try:
+                        before_state = json.loads(state_backup.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        before_state = {}
+                after_state = llmwiki.load_state()
+                (
+                    _state2,
+                    _current2,
+                    post_new_list,
+                    post_modified_list,
+                    _missing2,
+                    _unchanged2,
+                ) = llmwiki.compute_changes(False)
+                batch_check = lexi_batches.compare_batch(
+                    before_state,
+                    after_state,
+                    set(post_new_list) | set(post_modified_list),
+                    batch_sources,
+                )
+                verified_ok = post_lint == 0 and batch_check.ok
+                post_new = len(batch_check.unprocessed)
+                post_modified = 0
+                batch_failure_note = batch_check.summary()
+                scope_label = "本批清单中的来源"
+                source_summary = "本批来源已处理并标记。"
+            else:
+                post_new, post_modified = pending_source_counts()
+                verified_ok = post_lint == 0 and post_new == 0 and post_modified == 0
             trimmed = post_lint_text.strip()
             if len(trimmed) > 2500:
                 trimmed = trimmed[:2500] + "\n…"
 
             if verified_ok:
-                map_path = self._write_map_for_snapshot(snapshot, job_id)
+                map_path = self._write_map_for_snapshot(snapshot, job_id) if write_map else ""
                 self._last_map_path = map_path
                 report_parts: list[str] = []
                 if compat_notes:
@@ -2024,10 +2066,15 @@ class LexiApp:
                 report_parts.append(stdout.strip() or "（没有返回文字汇报）")
                 report_parts.append("\n--- 按钮校验 ---")
                 report_parts.append("lint：通过。")
-                report_parts.append("所有来源已处理并标记。")
+                report_parts.append(source_summary)
                 report = "\n".join(report_parts) + retry_block()
                 if map_path:
                     report += f"\n\n本次知识地图：{map_path}"
+                if batch_sources:
+                    report += (
+                        f"\n\n批次 {batch_index}/{batch_total} 已完成；"
+                        f"本批 {len(batch_sources)} 个来源已保存进度。"
+                    )
                 log_text = (
                     "\n".join(preflight)
                     + "\n"
@@ -2036,7 +2083,8 @@ class LexiApp:
                     + (stdout or "")
                     + "\n\n=== 按钮校验 ===\n"
                     + "lint 通过\n"
-                    + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
+                    + (batch_failure_note or f"未处理来源：新增 {post_new}，变更 {post_modified}")
+                    + "\n"
                     + "\n".join(attempt_records)
                 )
                 log_path = write_job_log(job_id or "success", log_text)
@@ -2049,7 +2097,9 @@ class LexiApp:
                 rollback_note = self._rollback_after_failure(
                     snapshot, "模型输出未通过校验，已回滚准备自动修复重试"
                 )
-                why = "lint 未通过" if post_lint != 0 else "仍有来源未处理并标记"
+                why = "lint 未通过" if post_lint != 0 else (
+                    batch_failure_note or "仍有来源未处理并标记"
+                )
                 attempt_records.append(
                     f"第 {attempt} 次：模型返回但{why}，已回滚；带上具体反馈重试一次。"
                 )
@@ -2058,6 +2108,8 @@ class LexiApp:
                     lint_text=post_lint_text,
                     pending_new=post_new,
                     pending_modified=post_modified,
+                    extra_note=batch_failure_note if batch_sources else "",
+                    scope_label=scope_label,
                 )
                 repair_used = True
                 attempt += 1
@@ -2075,10 +2127,12 @@ class LexiApp:
                 report += "lint：通过。\n"
             else:
                 report += "lint：仍有错误。\n" + trimmed + "\n"
-            if post_new or post_modified:
+            if batch_failure_note:
+                report += batch_failure_note + "\n"
+            elif post_new or post_modified:
                 report += f"仍有未处理来源：新增 {post_new} 个，变更 {post_modified} 个。\n"
             else:
-                report += "所有来源已处理并标记。\n"
+                report += source_summary + "\n"
             report += "\n--- 自动回滚 ---\n" + rollback_note + retry_block()
             if compat_notes:
                 report += "\n--- DSH 兼容层 ---\n" + "\n".join(compat_notes) + "\n"
@@ -2089,7 +2143,8 @@ class LexiApp:
                 + (stdout or "")
                 + "\n\n=== 按钮校验 ===\n"
                 + ("lint 通过\n" if post_lint == 0 else post_lint_text + "\n")
-                + f"未处理来源：新增 {post_new}，变更 {post_modified}\n"
+                + (batch_failure_note or f"未处理来源：新增 {post_new}，变更 {post_modified}")
+                + "\n"
                 + "\n".join(attempt_records),
             )
             if log_path:
@@ -2097,8 +2152,127 @@ class LexiApp:
             if post_lint != 0:
                 status = "整理返回但 lint 未通过，已自动回滚。"
             else:
-                status = "整理返回但仍有来源未处理，已自动回滚。"
+                status = (
+                    "本批来源校验未通过，已自动回滚。"
+                    if batch_sources
+                    else "整理返回但仍有来源未处理，已自动回滚。"
+                )
             return False, status, report
+
+    def _run_source_batches(
+        self,
+        prompt_file: Path,
+        preflight: list[str],
+        running_status: str,
+        log_header: str,
+        pending_paths: list[str],
+        job_id: str,
+        kind: str,
+        source_notes: dict[str, str] | None = None,
+        duplicate_groups: list[dict] | None = None,
+    ) -> tuple[bool, str, str]:
+        """按批整理来源；每批成功即落盘，后面失败只回滚当前批。"""
+        batches = lexi_batches.split_batches(pending_paths)
+        total = len(batches)
+        completed = 0
+        reports: list[str] = []
+        before_graph = None
+
+        def save_progress() -> None:
+            try:
+                lexi_batches.write_progress(
+                    VAULT,
+                    lexi_batches.make_progress(
+                        job_id, kind, batches, completed_batches=completed
+                    ),
+                )
+            except OSError:
+                pass
+
+        def progress_note(extra: str = "") -> str:
+            remaining = sum(len(batch) for batch in batches[completed:])
+            text = (
+                f"\n\n--- 分批续跑进度 ---\n已完成 {completed}/{total} 批；"
+                f"剩余 {remaining} 个来源。"
+            )
+            if remaining:
+                text += "再次点“重试上一次”会从剩余来源继续，不会重复已完成批次。"
+            return text + extra
+
+        save_progress()
+        for index, batch in enumerate(batches, start=1):
+            self._progress.set(
+                phase="snapshot",
+                phase_label=f"第 {index}/{total} 批：正在创建任务前快照（含来源备份）…",
+                batch_index=index,
+                batch_total=total,
+            )
+            self._progress.event(
+                f"开始第 {index}/{total} 批：{len(batch)} 个来源", "info"
+            )
+            snapshot = self._begin_snapshot(job_id)
+            if snapshot is None:
+                reports.append(
+                    f"=== 批次 {index}/{total} ===\n无法创建任务前快照，本批未开始。"
+                )
+                return False, "无法创建任务前快照，已停止。", "\n\n".join(reports) + progress_note()
+            if before_graph is None:
+                try:
+                    before_graph = lexi_graph.scan_wiki(snapshot.root / "files" / "wiki")
+                except Exception:
+                    before_graph = None
+            try:
+                ok, status, report = self._run_headless_and_verify(
+                    prompt_file,
+                    preflight,
+                    f"第 {index}/{total} 批：{running_status}",
+                    log_header,
+                    snapshot=snapshot,
+                    batch_sources=list(batch),
+                    batch_index=index,
+                    batch_total=total,
+                    write_map=False,
+                    source_notes=source_notes,
+                    extra_prompt_notes=lexi_sources.duplicate_prompt(
+                        duplicate_groups or [], list(batch)
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001
+                note = self._rollback_after_failure(snapshot, "程序异常")
+                detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+                log_path = write_job_log(job_id or "batch-error", detail + "\n" + note)
+                report = f"按钮程序出错：\n\n{exc}\n\n--- 自动回滚 ---\n{note}"
+                if log_path:
+                    report += f"\n日志：{log_path}"
+                reports.append(f"=== 批次 {index}/{total} ===\n{report}")
+                save_progress()
+                return False, f"第 {index}/{total} 批程序出错，已回滚。", "\n\n".join(reports) + progress_note()
+            reports.append(f"=== 批次 {index}/{total} ===\n{report}")
+            if not ok:
+                save_progress()
+                return False, f"第 {index}/{total} 批：{status}", "\n\n".join(reports) + progress_note()
+            # 这一批已验证通过：进度立即保留，后面的批次失败不会回滚它。
+            snapshot.discard()
+            completed = index
+            save_progress()
+            self._progress.event(
+                f"第 {index}/{total} 批已完成并保存进度（{len(batch)} 个来源）。", "info"
+            )
+
+        lexi_batches.clear_progress(VAULT)
+        if before_graph is not None:
+            try:
+                after_graph = lexi_graph.scan_wiki(VAULT / "wiki")
+                knowledge_map = lexi_graph.build_map(
+                    before_graph, after_graph, job_id=job_id
+                )
+                self._last_map_path = str(lexi_graph.save_map(VAULT, knowledge_map))
+            except Exception as exc:  # noqa: BLE001
+                self._progress.event(f"知识地图生成失败：{exc}", "warn")
+        final_report = "\n\n".join(reports) + progress_note()
+        if self._last_map_path:
+            final_report += f"\n\n本次知识地图：{self._last_map_path}"
+        return True, "整理完成，已通过校验。", final_report
 
     def _worker(self) -> None:
         job_id = str(self._progress.snapshot().get("job_id") or "")
@@ -2108,8 +2282,10 @@ class LexiApp:
             self._progress.set(phase="archive", phase_label="正在检查并归档新增对话…")
             self._progress.event("开始检查 DSH 新增对话", "info")
             export_result = dsh_sync.export_new(VAULT)
-            new_count, modified_count = pending_source_counts()
-            needs_sources = bool(export_result.files) or new_count > 0 or modified_count > 0
+            _state, _current, new_paths, modified_paths, _missing, _unchanged = llmwiki.compute_changes(False)
+            pending_paths = list(new_paths) + list(modified_paths)
+            new_count, modified_count = len(new_paths), len(modified_paths)
+            needs_sources = bool(pending_paths)
 
             lint_before, _lint_before_text = lint_snapshot()
             needs_lint_fix = lint_before != 0
@@ -2136,35 +2312,87 @@ class LexiApp:
                 self._emit_done(True, "没有新内容。", text)
                 return
 
+            prepared = lexi_sources.PreparedSources()
+            duplicate_groups: list[dict] = []
+            if pending_paths:
+                self._progress.set(
+                    phase="extract",
+                    phase_label="正在抽取 PDF / Office / 图片文字并查重…",
+                )
+                self._progress.event(
+                    f"开始预处理 {len(pending_paths)} 个来源：抽取文本、OCR、查重", "info"
+                )
+                prepared = lexi_sources.prepare_sources(VAULT, pending_paths)
+                duplicate_groups = lexi_sources.find_duplicates(
+                    VAULT, pending_paths, prepared.texts
+                )
+                if prepared.extracted or prepared.chunked:
+                    preflight.append("来源预处理：" + prepared.summary + "。")
+                for warning in prepared.warnings[:20]:
+                    preflight.append("来源抽取警告：" + warning)
+                if prepared.warnings:
+                    self._progress.event(
+                        f"有 {len(prepared.warnings)} 条来源抽取警告，已写入任务日志", "warn"
+                    )
+                for group in duplicate_groups[:20]:
+                    label = "重复来源（完全相同）" if group.get("kind") == "exact" else f"疑似重复（相似度 {group.get('similarity')}）"
+                    preflight.append(label + "：" + " ↔ ".join(group.get("files", [])))
+                if duplicate_groups:
+                    self._progress.event(
+                        f"发现 {len(duplicate_groups)} 组重复/近似重复来源，已写入整理提示", "warn"
+                    )
+                preflight.append("")
+
             self._progress.set(
                 phase="snapshot",
                 phase_label="正在创建任务前快照…",
-                source_count=new_count + modified_count,
+                source_count=len(pending_paths),
                 archive_turns=export_result.turn_count,
             )
             self._progress.event(
-                f"预检完成：待整理 {new_count + modified_count} 个来源，"
+                f"预检完成：待整理 {len(pending_paths)} 个来源，"
                 f"新归档 {export_result.turn_count} 个轮次",
                 "info",
             )
-            snapshot = self._begin_snapshot(job_id)
 
-            if not needs_sources and needs_lint_fix:
-                running_status = "当前有 lint 错误，正在让 DSH 修复…"
-            elif export_result.files:
-                running_status = (
-                    f"已归档 {export_result.turn_count} 个新轮次；正在让 DSH 分析并更新 wiki…"
+            if needs_sources:
+                batch_count = len(lexi_batches.split_batches(pending_paths))
+                self._progress.set(
+                    phase="snapshot",
+                    phase_label=f"共 {len(pending_paths)} 个来源，分 {batch_count} 批整理；每批单独校验与保存进度…",
                 )
-            else:
-                running_status = "发现待处理来源；正在让 DSH 继续整理…"
+                verified_ok, status, report = self._run_source_batches(
+                    DSH_PROMPT_FILE,
+                    preflight,
+                    "正在分析并更新 wiki…",
+                    "DSH 最终汇报",
+                    pending_paths,
+                    job_id,
+                    "conversation",
+                    source_notes=prepared.notes,
+                    duplicate_groups=duplicate_groups,
+                )
+                if verified_ok:
+                    status = "对话整理完成，已通过校验。"
+                self._emit_done(verified_ok, status, report)
+                return
 
+            # 没有待处理来源、只有 lint 错误要走修复：作为单次任务，保留完整快照。
+            snapshot = self._begin_snapshot(job_id)
+            if snapshot is None:
+                self._emit_done(
+                    False,
+                    "无法创建任务前快照，未启动整理。",
+                    "无法创建安全快照（磁盘空间或权限不足？）。本次没有调用模型，知识库未被改动。",
+                )
+                return
+            running_status = "当前有 lint 错误，正在让 DSH 修复…"
             verified_ok, status, report = self._run_headless_and_verify(
                 DSH_PROMPT_FILE, preflight, running_status, snapshot=snapshot
             )
             if verified_ok:
                 status = "对话整理完成，已通过校验。"
-                if snapshot is not None:
-                    snapshot.discard()
+                snapshot.discard()
             self._emit_done(verified_ok, status, report)
         except subprocess.TimeoutExpired:
             note = self._rollback_after_failure(snapshot, "整理超时")
@@ -2247,8 +2475,10 @@ class LexiApp:
                 return
 
             lint_before, _lint_before_text = lint_snapshot()
-            new_count, modified_count = pending_source_counts()
-            needs_sources = bool(copy_result.copied) or new_count > 0 or modified_count > 0
+            _state, _current, new_paths, modified_paths, _missing, _unchanged = llmwiki.compute_changes(False)
+            pending_paths = list(new_paths) + list(modified_paths)
+            new_count, modified_count = len(new_paths), len(modified_paths)
+            needs_sources = bool(pending_paths)
             needs_lint_fix = lint_before != 0
 
             if not needs_sources and not needs_lint_fix:
@@ -2256,26 +2486,86 @@ class LexiApp:
                 self._emit_done(True, "文件已在 sources 中。", text, clear_drop=True)
                 return
 
+            prepared = lexi_sources.PreparedSources()
+            duplicate_groups: list[dict] = []
+            if pending_paths:
+                self._progress.set(
+                    phase="extract",
+                    phase_label="正在抽取 PDF / Office / 图片文字并查重…",
+                )
+                self._progress.event(
+                    f"开始预处理 {len(pending_paths)} 个来源：抽取文本、OCR、查重", "info"
+                )
+                prepared = lexi_sources.prepare_sources(VAULT, pending_paths)
+                duplicate_groups = lexi_sources.find_duplicates(
+                    VAULT, pending_paths, prepared.texts
+                )
+                if prepared.extracted or prepared.chunked:
+                    preflight.append("来源预处理：" + prepared.summary + "。")
+                for warning in prepared.warnings[:20]:
+                    preflight.append("来源抽取警告：" + warning)
+                if prepared.warnings:
+                    self._progress.event(
+                        f"有 {len(prepared.warnings)} 条来源抽取警告，已写入任务日志", "warn"
+                    )
+                for group in duplicate_groups[:20]:
+                    label = "重复来源（完全相同）" if group.get("kind") == "exact" else f"疑似重复（相似度 {group.get('similarity')}）"
+                    preflight.append(label + "：" + " ↔ ".join(group.get("files", [])))
+                if duplicate_groups:
+                    self._progress.event(
+                        f"发现 {len(duplicate_groups)} 组重复/近似重复来源，已写入整理提示", "warn"
+                    )
+                preflight.append("")
+
             self._progress.set(
                 phase="snapshot",
                 phase_label="正在创建任务前快照…",
-                source_count=new_count + modified_count,
+                source_count=len(pending_paths),
             )
             self._progress.event(
-                f"已复制 {len(copy_result.copied)} 个来源，待整理 {new_count + modified_count} 个来源",
+                f"已复制 {len(copy_result.copied)} 个来源，待整理 {len(pending_paths)} 个来源",
                 "info",
             )
-            snapshot = self._begin_snapshot(job_id)
 
-            if copy_result.copied:
-                running_status = (
-                    f"已复制 {len(copy_result.copied)} 个文件；正在整理新来源…"
+            if needs_sources:
+                batch_count = len(lexi_batches.split_batches(pending_paths))
+                self._progress.set(
+                    phase="snapshot",
+                    phase_label=f"共 {len(pending_paths)} 个来源，分 {batch_count} 批整理；每批单独校验与保存进度…",
                 )
-            elif not needs_sources and needs_lint_fix:
-                running_status = "当前有 lint 错误，正在修复…"
-            else:
-                running_status = "发现待处理来源；正在整理…"
+                verified_ok, status, report = self._run_source_batches(
+                    FILE_PROMPT_FILE,
+                    preflight,
+                    "正在整理新来源…",
+                    "文件整理最终汇报",
+                    pending_paths,
+                    job_id,
+                    "files",
+                    source_notes=prepared.notes,
+                    duplicate_groups=duplicate_groups,
+                )
+                if verified_ok:
+                    status = "文件整理完成，已通过校验。"
+                self._emit_done(
+                    verified_ok,
+                    status,
+                    copy_report + "\n\n" + report,
+                    clear_drop=verified_ok,
+                )
+                return
 
+            # 只有 lint 错误要修复：单次任务，完整快照。
+            snapshot = self._begin_snapshot(job_id)
+            if snapshot is None:
+                self._emit_done(
+                    False,
+                    "无法创建任务前快照，未启动整理。",
+                    copy_report
+                    + "\n\n无法创建安全快照（磁盘空间或权限不足？）。本次没有调用模型，知识库未被改动。",
+                    clear_drop=False,
+                )
+                return
+            running_status = "当前有 lint 错误，正在修复…"
             verified_ok, status, report = self._run_headless_and_verify(
                 FILE_PROMPT_FILE,
                 preflight,
@@ -2285,8 +2575,7 @@ class LexiApp:
             )
             if verified_ok:
                 status = "文件整理完成，已通过校验。"
-                if snapshot is not None:
-                    snapshot.discard()
+                snapshot.discard()
             self._emit_done(
                 verified_ok,
                 status,
@@ -2585,9 +2874,15 @@ def main() -> None:
     sys.modules.setdefault("dsh_wiki_button", sys.modules[__name__])
     from lexi_ui import LexiWindow
 
-    root = ctk.CTk()
-    LexiWindow(root)
-    root.mainloop()
+    if not lexi_instance.acquire_single_instance(VAULT):
+        lexi_instance.show_already_running_message(VAULT)
+        return
+    try:
+        root = ctk.CTk()
+        LexiWindow(root)
+        root.mainloop()
+    finally:
+        lexi_instance.release_single_instance()
 
 
 if __name__ == "__main__":

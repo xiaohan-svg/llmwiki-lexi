@@ -27,8 +27,9 @@
 - `.llmwiki/state.json`：来源处理台账。**只能通过 `tools/llmwiki.py mark ...` 更新**，不要手改；它记录哪些来源已处理及其哈希。
 - `.llmwiki/dsh_state.json`：DSH 对话归档的基线时间和每个会话已归档的轮次。由 `dsh_sync.py` 维护，不要手改。
 - `.llmwiki/lexi_last_run.json`：Lexi 窗口使用的最近一次整理结果和详情；由按钮程序自动写入，不要手改。
-- `.llmwiki/job-backups/`：Lexi 整理任务开始前的 `wiki/` 与台账快照；失败、取消或超时后由 Lexi 自动回滚。
+- `.llmwiki/job-backups/`：Lexi 每个整理批次开始前的 `wiki/`、台账与 `sources/` 来源备份；失败、取消或超时后由 Lexi 自动回滚当前批次。已成功的批次会保留，重试时只继续未完成的来源；备份只保留最近 5 份。
 - `.llmwiki/lexi_job.json`、`.llmwiki/job_history.jsonl`：Lexi 任务当前状态和最近 30 次摘要；由 Lexi 自动维护，不是知识来源。
+- `.llmwiki/lexi_batch_progress.json`、`.llmwiki/extracted/`、`.llmwiki/quarantine/`：分批续跑进度、自动抽取的阅读辅助文本、来源违规时隔离的新增文件。它们都不是知识来源，不能作为脚注目标。
 - `.llmwiki/lexi_config.json`：Lexi 的 DSH profile 名、整理模型选择（provider/model/思考档位/显示名）与管理员自动提权偏好 `admin_auto_elevate`；不含凭据，由界面保存，不要手改。
 - `.llmwiki/lexi_models.json`：最近一次从 DSH 检测到的可用模型目录缓存；不是知识来源。
 - `.llmwiki/knowledge-maps/`：每次成功整理的“本次知识地图”JSON（页面与双链的前后差异）。
@@ -39,6 +40,9 @@
 - `tools/dsh_compat.py`：DSH headless 跨版本兼容 overlay。Lexi 每次运行前读取 DSH 当前实际组合和桌面端 patch；如果新版 DSH 默认禁用了 `credentials` / `authorization` / `deepseek-account` 等存储认证插件，就临时恢复；同时继承 `llm-pi-ai`（qwen、自定义 provider 字典）、`llm-deepseek` 等 provider 配置。Lexi 0.5.0 起用 `.llmwiki/lexi_config.json` 中保存的整理模型覆盖 `agent-default-model`，不再跟随桌面默认。结果写入 `.llmwiki/dsh_headless_compat.yml` 并通过 `--patch` 生效，不修改 DSH profile。
 - `tools/lexi_update.py`：Lexi 自更新。检查 GitHub Release、校验 SHA-256、备份并只替换 `tools/`；失败回滚，重启 Lexi 后生效。支持 `--check` / `--apply`。
 - `tools/lexi_jobs.py`：Lexi 整理任务的可观测性、任务快照和自动回滚。整理前备份 `wiki/` 和台账；取消、失败、超时或校验不通过时恢复。
+- `tools/lexi_batches.py`：把待整理来源拆成小批、校验每批的 state 变更并保存续跑进度。
+- `tools/lexi_sources.py`：PDF / Word / PowerPoint / Excel / 图片 OCR 自动抽取、长文分块与重复资料检测；抽取结果只写 `.llmwiki/extracted/`。
+- `tools/lexi_instance.py`：以知识库路径命名的 Windows 单实例互斥量，防止两个 Lexi 同时写同一个库。
 - `tools/lexi_models.py`：从 DSH 运行时只读探测模型目录、保存/读取整理模型选择、任务量评估与推荐。
 - `tools/lexi_retry.py`：失败分类（临时/致命）与校验失败后的修复提示。
 - `tools/lexi_graph.py`：读取 wiki 双链并生成任务前后的增量知识地图。

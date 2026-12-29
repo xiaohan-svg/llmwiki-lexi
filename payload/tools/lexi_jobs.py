@@ -28,6 +28,7 @@ JOB_HISTORY_FILE = "job_history.jsonl"
 MAX_HISTORY = 30
 MAX_EVENT_LINES = 400
 MAX_STR = 200
+BACKUP_KEEP = 5
 
 # 只有这些路径会被回滚覆盖；sources/、.obsidian/、tools/、prompts/ 与个人内容
 # 不会因为一次整理失败而被删除或还原到旧版本。
@@ -107,6 +108,8 @@ class JobProgress:
             "archive_turns": 0,
             "attempt": 1,
             "max_attempts": 3,
+            "batch_index": 0,
+            "batch_total": 0,
         }
 
     def start(self, kind: str, model: str = "", provider: str = "") -> str:
@@ -137,6 +140,8 @@ class JobProgress:
                 "archive_turns": 0,
                 "attempt": 1,
                 "max_attempts": 3,
+                "batch_index": 0,
+                "batch_total": 0,
             }
             return job_id
 
@@ -171,6 +176,8 @@ class JobProgress:
         reasoning_effort: str | None = None,
         attempt: int | None = None,
         max_attempts: int | None = None,
+        batch_index: int | None = None,
+        batch_total: int | None = None,
     ) -> None:
         with self._lock:
             if phase is not None:
@@ -195,6 +202,10 @@ class JobProgress:
                 self._data["attempt"] = int(attempt)
             if max_attempts is not None:
                 self._data["max_attempts"] = int(max_attempts)
+            if batch_index is not None:
+                self._data["batch_index"] = int(batch_index)
+            if batch_total is not None:
+                self._data["batch_total"] = int(batch_total)
 
     def event(self, text: str, kind: str = "info") -> None:
         text = str(text).strip()
@@ -296,25 +307,9 @@ def kill_process_tree(process: object) -> None:
     pid = getattr(process, "pid", None)
     if not isinstance(pid, int):
         return
-    if os.name == "nt":
-        try:
-            import subprocess
+    import lexi_platform
 
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                check=False,
-            )
-            return
-        except (OSError, Exception):
-            pass
-    try:
-        os.kill(pid, 9)
-    except OSError:
-        pass
+    lexi_platform.kill_process_tree(pid)
 
 
 # ---------------------------------------------------------------------------
@@ -346,7 +341,7 @@ def _sha256(path: Path) -> str:
 
 
 class JobSnapshot:
-    """对 wiki/ 和台账的可恢复快照；保存在 .llmwiki/job-backups/<job_id>/。"""
+    """对 wiki/ 和台账的可恢复快照；可选同时保存 sources/ 的来源保真备份。"""
 
     def __init__(self, vault: Path, job_id: str) -> None:
         self.vault = Path(vault).resolve()
@@ -358,7 +353,14 @@ class JobSnapshot:
     def exists(self) -> bool:
         return (self.root / "manifest.json").is_file()
 
-    def create(self) -> dict:
+    def _read_manifest(self) -> dict | None:
+        try:
+            data = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def create(self, include_sources: bool = False) -> dict:
         self.root.mkdir(parents=True, exist_ok=True)
         files = {}
         for source in _files_for(ROLLBACK_PATHS, self.vault):
@@ -367,12 +369,24 @@ class JobSnapshot:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
             files[relative.as_posix()] = {"sha256": _sha256(source), "size": source.stat().st_size}
+        source_files: dict[str, dict] = {}
+        if include_sources:
+            for source in _files_for((("sources",),), self.vault):
+                relative = source.relative_to(self.vault)
+                target = self.root / "source-files" / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                source_files[relative.as_posix()] = {
+                    "sha256": _sha256(source),
+                    "size": source.stat().st_size,
+                }
         self.manifest = {
             "version": JOB_STATE_VERSION,
             "job_id": self.job_id,
             "created_at": _now(),
             "files": files,
             "paths": ["/".join(parts) for parts in ROLLBACK_PATHS],
+            "source_files": source_files if include_sources else None,
         }
         _atomic_json(self.root / "manifest.json", self.manifest)
         return self.manifest
@@ -381,11 +395,10 @@ class JobSnapshot:
         """返回 {'restored': n, 'removed': n, 'errors': [...]}；只改动 ROLLBACK_PATHS。"""
         if not self.exists:
             return {"restored": 0, "removed": 0, "errors": ["没有可用的任务快照。"]}
-        try:
-            manifest = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            return {"restored": 0, "removed": 0, "errors": [f"快照清单无法读取：{exc}"]}
-        expected = manifest.get("files", {}) if isinstance(manifest, dict) else {}
+        manifest = self._read_manifest()
+        if manifest is None:
+            return {"restored": 0, "removed": 0, "errors": ["快照清单无法读取或无效。"]}
+        expected = manifest.get("files", {})
         if not isinstance(expected, dict):
             return {"restored": 0, "removed": 0, "errors": ["快照清单无效。"]}
         errors: list[str] = []
@@ -421,13 +434,93 @@ class JobSnapshot:
                 errors.append(f"无法恢复 {relative}：{exc}")
         return {"restored": restored, "removed": removed, "errors": errors}
 
+    def _source_manifest(self) -> dict[str, dict] | None:
+        if self.manifest and "source_files" in self.manifest:
+            expected = self.manifest.get("source_files")
+        elif self.exists:
+            manifest = self._read_manifest() or {}
+            expected = manifest.get("source_files")
+        else:
+            return None
+        return expected if isinstance(expected, dict) else None
+
+    def source_changes(self) -> dict | None:
+        """比对 sources/ 与任务前哈希；未开启来源保护时返回 None。"""
+        expected = self._source_manifest()
+        if expected is None:
+            return None
+        current: dict[str, str] = {}
+        errors: list[str] = []
+        try:
+            for source in _files_for((("sources",),), self.vault):
+                relative = source.relative_to(self.vault).as_posix()
+                try:
+                    current[relative] = _sha256(source)
+                except OSError as exc:
+                    errors.append(f"无法读取来源 {relative}：{exc}")
+        except OSError as exc:
+            errors.append(f"无法扫描 sources/：{exc}")
+        changed = sorted(
+            rel for rel in expected.keys() & current.keys()
+            if expected[rel].get("sha256") != current[rel]
+        )
+        removed = sorted(expected.keys() - current.keys())
+        added = sorted(current.keys() - expected.keys())
+        return {"changed": changed, "removed": removed, "added": added, "errors": errors}
+
+    def has_source_changes(self) -> bool:
+        changes = self.source_changes()
+        return bool(changes and any(changes[key] for key in ("changed", "removed", "added", "errors")))
+
+    def restore_sources(self) -> dict:
+        """恢复被改/删的来源，把任务中新增的可疑来源移入隔离区，不直接删除。"""
+        expected = self._source_manifest()
+        if expected is None:
+            return {"restored": 0, "quarantined": 0, "errors": []}
+        changes = self.source_changes() or {}
+        errors: list[str] = list(changes.get("errors", []))
+        restored = quarantined = 0
+        for relative in list(changes.get("changed", [])) + list(changes.get("removed", [])):
+            info = expected.get(relative) or {}
+            backup = self.root / "source-files" / relative
+            try:
+                if not backup.is_file() or _sha256(backup) != info.get("sha256"):
+                    errors.append(f"来源备份损坏：{relative}")
+                    continue
+                target = self.vault / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    try:
+                        os.chmod(target, 0o666)
+                    except OSError:
+                        pass
+                shutil.copy2(backup, target)
+                restored += 1
+            except OSError as exc:
+                errors.append(f"无法恢复来源 {relative}：{exc}")
+        quarantine_root = self.vault / ".llmwiki" / "quarantine" / self.job_id / "sources"
+        for relative in changes.get("added", []):
+            target = self.vault / relative
+            try:
+                tail = Path(relative).relative_to("sources")
+                destination = quarantine_root / tail
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                counter = 1
+                while destination.exists():
+                    destination = destination.with_name(destination.stem + f".{counter}" + destination.suffix)
+                    counter += 1
+                shutil.move(str(target), str(destination))
+                quarantined += 1
+            except (OSError, ValueError) as exc:
+                errors.append(f"无法隔离新增来源 {relative}：{exc}")
+        return {"restored": restored, "quarantined": quarantined, "errors": errors}
+
     def discard(self) -> None:
         try:
             if self.root.exists():
                 shutil.rmtree(self.root)
         except OSError:
             pass
-
 
 # ---------------------------------------------------------------------------
 # 历史记录
@@ -447,6 +540,27 @@ def append_history(vault: Path, record: dict) -> None:
             path.write_text("\n".join(lines[-MAX_HISTORY:]) + "\n", encoding="utf-8")
     except OSError:
         pass
+
+
+def cleanup_job_backups(vault: Path, keep: int = BACKUP_KEEP) -> list[str]:
+    """只保留最近 keep 份任务备份；返回被清理的目录名。"""
+    folder = Path(vault) / ".llmwiki" / BACKUP_DIR_NAME
+    try:
+        dirs = [path for path in folder.iterdir() if path.is_dir()]
+    except OSError:
+        return []
+    try:
+        dirs.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    removed: list[str] = []
+    for path in dirs[max(0, int(keep)):]:
+        try:
+            shutil.rmtree(path)
+            removed.append(path.name)
+        except OSError:
+            continue
+    return removed
 
 
 def read_history(vault: Path) -> list[dict]:

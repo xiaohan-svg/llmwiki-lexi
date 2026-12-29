@@ -26,11 +26,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import dsh_compat
+import lexi_platform
 
-DOCTOR_VERSION = "0.5.3"
+DOCTOR_VERSION = "0.6.0"
 DEFAULT_HEADLESS_PROFILE = "headless"
 ACCOUNT_RECORD = "deepseek-account-platform/default"
-DSH_APP_NAME = "DeepSeek Harness.exe"
+DSH_APP_NAME = lexi_platform.current().dsh_exe_name
+DSH_CLI_NAME = lexi_platform.current().dsh_cli_name
 
 
 @dataclass
@@ -109,6 +111,8 @@ def default_dsh_home() -> Path:
 
 
 def default_obsidian_config() -> Path:
+    if lexi_platform.is_macos():
+        return Path.home() / "Library" / "Application Support" / "obsidian" / "obsidian.json"
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     return base / "obsidian" / "obsidian.json"
@@ -128,20 +132,32 @@ def find_dsh_cli() -> Path | None:
     env_cli = os.environ.get("DSH_CLI")
     if env_cli:
         candidates.append(Path(env_cli))
-    which = shutil.which("dsh.cmd") or shutil.which("dsh")
+    which = shutil.which(DSH_CLI_NAME)
     if which:
         candidates.append(Path(which))
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
+    # 平台特定默认路径
+    if lexi_platform.is_windows():
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidates.append(
+                Path(local_app_data)
+                / "Programs"
+                / "DeepSeek Harness"
+                / "resources"
+                / "runtime"
+                / "cli"
+                / "bin"
+                / "dsh.cmd"
+            )
+    elif lexi_platform.is_macos():
         candidates.append(
-            Path(local_app_data)
-            / "Programs"
-            / "DeepSeek Harness"
-            / "resources"
+            Path("/Applications/DeepSeek Harness.app")
+            / "Contents"
+            / "Resources"
             / "runtime"
             / "cli"
             / "bin"
-            / "dsh.cmd"
+            / "dsh"
         )
     for candidate in candidates:
         if candidate.is_file():
@@ -153,10 +169,15 @@ def find_dsh_exe(cli: Path | None) -> Path | None:
     candidates: list[Path] = []
     if cli is not None and len(cli.parents) > 3:
         candidates.append(cli.parents[3].parent / DSH_APP_NAME)
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
+    if lexi_platform.is_windows():
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidates.append(
+                Path(local_app_data) / "Programs" / "DeepSeek Harness" / DSH_APP_NAME
+            )
+    elif lexi_platform.is_macos():
         candidates.append(
-            Path(local_app_data) / "Programs" / "DeepSeek Harness" / DSH_APP_NAME
+            Path("/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness")
         )
     for candidate in candidates:
         if candidate.is_file():
@@ -165,25 +186,40 @@ def find_dsh_exe(cli: Path | None) -> Path | None:
 
 
 def find_obsidian_exe() -> Path | None:
+    """查找 Obsidian 可执行文件；找不到返回 None。"""
+    # 优先用 lexi_platform 的统一查找
+    from_platform = lexi_platform.find_obsidian_path()
+    if from_platform is not None:
+        return from_platform
     candidates: list[Path] = []
     env_exe = os.environ.get("OBSIDIAN_EXE")
     if env_exe:
         candidates.append(Path(env_exe))
-    which = shutil.which("Obsidian.exe")
-    if which:
-        candidates.append(Path(which))
-    for name in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
-        root = os.environ.get(name)
-        if not root:
-            continue
-        base = Path(root)
-        candidates.extend(
-            [
-                base / "Obsidian" / "Obsidian.exe",
-                base / "Programs" / "obsidian" / "Obsidian.exe",
-                base / "Programs" / "Obsidian" / "Obsidian.exe",
-            ]
-        )
+    if lexi_platform.is_windows():
+        which = shutil.which("Obsidian.exe")
+        if which:
+            candidates.append(Path(which))
+        for name in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+            root = os.environ.get(name)
+            if not root:
+                continue
+            base = Path(root)
+            candidates.extend(
+                [
+                    base / "Obsidian" / "Obsidian.exe",
+                    base / "Programs" / "obsidian" / "Obsidian.exe",
+                    base / "Programs" / "Obsidian" / "Obsidian.exe",
+                ]
+            )
+    elif lexi_platform.is_macos():
+        which = shutil.which("obsidian")
+        if which:
+            candidates.append(Path(which))
+        candidates.append(Path("/Applications/Obsidian.app/Contents/MacOS/Obsidian"))
+    else:
+        which = shutil.which("obsidian")
+        if which:
+            candidates.append(Path(which))
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -387,6 +423,9 @@ def run_vault_python(
 
 
 def read_shortcut_info() -> dict[str, object]:
+    """读取桌面 Lexi.lnk 快捷方式信息（仅 Windows）。"""
+    if not lexi_platform.is_windows():
+        return {"error": "非 Windows 平台，没有 .lnk 快捷方式"}
     script = (
         "$ErrorActionPreference='Stop';"
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
@@ -419,19 +458,33 @@ def read_shortcut_info() -> dict[str, object]:
         return {"error": str(exc)}
 
 
+def _venv_python_path(vault: Path) -> Path | None:
+    """返回虚拟环境中的 Python 可执行文件路径。"""
+    if lexi_platform.is_windows():
+        candidates = [
+            vault / ".llmwiki" / "venv" / "Scripts" / "python.exe",
+            vault / ".llmwiki" / "venv" / "Scripts" / "pythonw.exe",
+        ]
+    else:
+        candidates = [vault / ".llmwiki" / "venv" / "bin" / "python"]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def resolve_lexi_python(vault: Path, shortcut: dict[str, object]) -> Path | None:
     target = shortcut.get("target") if isinstance(shortcut, dict) else None
     if isinstance(target, str) and target:
         target_path = Path(target)
-        sibling = target_path.with_name("python.exe")
+        sibling = target_path.with_name(
+            "python.exe" if lexi_platform.is_windows() else "python"
+        )
         if sibling.is_file():
             return sibling
         if target_path.is_file():
             return target_path
-    venv_python = vault / ".llmwiki" / "venv" / "Scripts" / "python.exe"
-    if venv_python.is_file():
-        return venv_python
-    return None
+    return _venv_python_path(vault)
 
 
 def probe_headless_model(
@@ -525,9 +578,12 @@ def run_checks(args: argparse.Namespace) -> int:
     report.add("INFO", "检查目标", f"库：{vault}\nDSH 配置目录：{dsh_home}")
 
     if sys.platform != "win32":
-        report.add("FAIL", "Windows", "这个 MVP 只支持 Windows。")
+        if lexi_platform.is_macos():
+            report.add("PASS", "操作系统", f"macOS / {sys.platform}（已支持）")
+        else:
+            report.add("PASS", "操作系统", f"Linux / {sys.platform}（已支持）")
     else:
-        report.add("PASS", "Windows", "当前系统是 Windows。")
+        report.add("PASS", "操作系统", "Windows")
 
     if sys.version_info < (3, 14):
         report.add("FAIL", "自检运行 Python", f"{sys.version.split()[0]}；需要 Python 3.14+。")
@@ -579,14 +635,14 @@ def run_checks(args: argparse.Namespace) -> int:
             "FAIL",
             "DSH 安装",
             "找不到 DSH CLI。",
-            "确认 DSH 桌面端仍安装，或设置 DSH_CLI 指向 dsh.cmd。",
+            f"确认 DSH 桌面端仍安装，或设置 DSH_CLI 指向 {DSH_CLI_NAME}。",
         )
     else:
         report.add("PASS", "DSH 安装", f"CLI：{dsh_cli}")
         if dsh_exe is not None:
             report.add("PASS", "DSH 程序", str(dsh_exe))
         else:
-            report.add("WARN", "DSH 程序", "找到 CLI，但没有找到 DeepSeek Harness.exe。")
+            report.add("WARN", "DSH 程序", f"找到 CLI，但没有找到 {DSH_APP_NAME}。")
         env = dsh_env(dsh_home)
         try:
             version_run = run_dsh(dsh_cli, ["--version"], env)
@@ -599,12 +655,13 @@ def run_checks(args: argparse.Namespace) -> int:
             report.add("WARN", "DSH 版本", f"读取 DSH 版本失败：{exc}")
 
     obsidian_exe = find_obsidian_exe()
+    obsidian_name = "Obsidian.exe" if lexi_platform.is_windows() else "Obsidian"
     if obsidian_exe is None:
         report.add(
             "FAIL",
             "Obsidian 安装",
-            "找不到 Obsidian.exe。",
-            "安装 Obsidian，或设置 OBSIDIAN_EXE 指向 Obsidian.exe。",
+            f"找不到 {obsidian_name}。",
+            f"安装 Obsidian，或设置 OBSIDIAN_EXE 指向 {obsidian_name}。",
         )
     else:
         report.add("PASS", "Obsidian 安装", str(obsidian_exe))
@@ -1018,31 +1075,38 @@ def run_checks(args: argparse.Namespace) -> int:
                     "重新运行 python tools/dsh_sync.py init。",
                 )
 
+        venv_pip_hint = (
+            f".llmwiki/venv/{'Scripts' if lexi_platform.is_windows() else 'bin'}/python -m pip install -r requirements.txt"
+        )
         shortcut = read_shortcut_info()
-        if "error" in shortcut:
-            report.add("WARN", "Lexi 快捷方式", f"读取快捷方式失败：{shortcut['error']}")
-        elif not shortcut.get("exists"):
-            report.add(
-                "WARN",
-                "Lexi 快捷方式",
-                "桌面上没有 Lexi.lnk。",
-                "使用安装器重新创建，或手动用 .llmwiki/venv/Scripts/pythonw.exe 启动 tools/dsh_wiki_button.py。",
-            )
-        else:
-            target = as_text(shortcut.get("target"))
-            arguments = as_text(shortcut.get("arguments"))
-            expected_script = str(vault / "tools" / "dsh_wiki_button.py")
-            target_ok = Path(target).is_file() if target else False
-            script_ok = normalize_path(expected_script) in normalize_path(arguments) if arguments else False
-            if target_ok and script_ok:
-                report.add("PASS", "Lexi 快捷方式", f"目标：{target}")
-            else:
+        if lexi_platform.is_windows():
+            # Windows 快捷方式检查
+            if "error" in shortcut:
+                report.add("WARN", "Lexi 快捷方式", f"读取快捷方式失败：{shortcut['error']}")
+            elif not shortcut.get("exists"):
                 report.add(
-                    "FAIL",
+                    "WARN",
                     "Lexi 快捷方式",
-                    f"target={target or '（空）'}；arguments={arguments or '（空）'}",
-                    "让 Lexi.lnk 指向当前库的 pythonw.exe 和 tools/dsh_wiki_button.py。",
+                    "桌面上没有 Lexi.lnk。",
+                    f"使用安装器重新创建，或手动用 {venv_pip_hint.replace('python -m pip', 'pythonw.exe')} 启动 tools/dsh_wiki_button.py。",
                 )
+            else:
+                target = as_text(shortcut.get("target"))
+                arguments = as_text(shortcut.get("arguments"))
+                expected_script = str(vault / "tools" / "dsh_wiki_button.py")
+                target_ok = Path(target).is_file() if target else False
+                script_ok = normalize_path(expected_script) in normalize_path(arguments) if arguments else False
+                if target_ok and script_ok:
+                    report.add("PASS", "Lexi 快捷方式", f"目标：{target}")
+                else:
+                    report.add(
+                        "FAIL",
+                        "Lexi 快捷方式",
+                        f"target={target or '（空）'}；arguments={arguments or '（空）'}",
+                        "让 Lexi.lnk 指向当前库的 pythonw.exe 和 tools/dsh_wiki_button.py。",
+                    )
+        else:
+            report.add("INFO", "Lexi 快捷方式", "非 Windows 平台，跳过 .lnk 检查。")
 
         lex_python = resolve_lexi_python(vault, shortcut)
         if lex_python is None:
@@ -1063,19 +1127,42 @@ def run_checks(args: argparse.Namespace) -> int:
                         "Lexi Python",
                         f"无法执行 {lex_python}：{(version.stderr or version.stdout).strip()}",
                     )
+                gui_deps = ["-c", "import customtkinter, PIL; print('OK')"]
+                if lexi_platform.is_windows():
+                    gui_deps[1] = "import customtkinter, tkinterdnd2, PIL; print('OK')"
                 imports = run_vault_python(
-                    lex_python,
-                    ["-c", "import customtkinter, tkinterdnd2, PIL; print('OK')"],
-                    vault,
+                    lex_python, gui_deps, vault,
                 )
                 if imports.returncode == 0:
-                    report.add("PASS", "Lexi 依赖", "customtkinter、tkinterdnd2、Pillow 均可导入。")
+                    report.add("PASS", "Lexi 依赖", "customtkinter、Pillow 均可导入。" + ("（含 tkinterdnd2）" if lexi_platform.is_windows() else ""))
                 else:
                     report.add(
                         "FAIL",
                         "Lexi 依赖",
                         (imports.stderr or imports.stdout or "导入失败").strip()[-2000:],
-                        "使用 .llmwiki/venv/Scripts/python.exe -m pip install -r requirements.txt。",
+                        f"使用 {venv_pip_hint}。",
+                    )
+                extraction_imports = run_vault_python(
+                    lex_python,
+                    [
+                        "-c",
+                        "import pymupdf, docx, openpyxl, pptx, rapidocr_onnxruntime, numpy; print('OK')",
+                    ],
+                    vault,
+                )
+                if extraction_imports.returncode == 0:
+                    report.add(
+                        "PASS",
+                        "来源抽取依赖",
+                        "PyMuPDF、python-docx、openpyxl、python-pptx、RapidOCR 均可导入。",
+                    )
+                else:
+                    report.add(
+                        "WARN",
+                        "来源抽取依赖",
+                        "PDF / Office / OCR 自动抽取会降级或跳过："
+                        + (extraction_imports.stderr or extraction_imports.stdout or "导入失败").strip()[-1200:],
+                        f"使用 {venv_pip_hint}。",
                     )
             except Exception as exc:  # noqa: BLE001
                 report.add("WARN", "Lexi Python", f"执行失败：{exc}")

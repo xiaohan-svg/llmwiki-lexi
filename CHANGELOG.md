@@ -2,6 +2,33 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.6.0 — 2026-12-29
+
+### Added
+
+- **macOS 全面支持**：新增 `tools/lexi_platform.py` 平台抽象层，统一 Windows / macOS / Linux 差异。
+  所有 Windows 专有调用（字体、DSH 路径、单实例锁、窗口管理、进程终止）都通过该模块适配。
+- **macOS 安装脚本** `install.sh`：一键安装知识库模板、创建 venv、安装依赖。
+- 单实例锁在 macOS 上使用 `fcntl.flock` + PID 校验，进程退出自动释放。
+- UI 字体在 macOS 上自动切换为 PingFang SC / SF Pro Display。
+- DSH CLI 路径探测支持 macOS（`/Applications/DeepSeek Harness.app/...`）。
+- Obsidian 路径探测支持 macOS（`/Applications/Obsidian.app/...`）。
+
+### Changed
+
+- `tools/lexi_instance.py`：重构为跨平台，通过 `lexi_platform` 提供锁。
+- `tools/dsh_wiki_button.py`：`find_dsh_paths`、`enable_window_rounding`、`center_window`、
+  `install_icon_copy` 等函数委托给 `lexi_platform`；字体名不再硬编码。
+- `tools/lexi_jobs.py`：`kill_process_tree` 委托给 `lexi_platform`。
+- `tools/doctor.py`：不再要求 Windows；venv 路径适配；快捷方式检查仅 Windows 运行；
+  平台检查改为 PASS 所有已支持系统。
+
+### Notes
+
+- Windows 功能不受影响；所有现有功能在 macOS 上可用（图形界面、拖放、对话整理、文件提交）。
+- macOS 上不需要管理员权限；`lexi_admin.py` 已有非 Windows 的 no-op 路径。
+- `tkinterdnd2` 在 macOS 上如不可用，Lexi 自动回退到文件选择对话框。
+
 ## 0.5.3 — 2026-12-29
 
 ### Added
