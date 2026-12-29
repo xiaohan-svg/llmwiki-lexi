@@ -23,7 +23,7 @@ for candidate in python3 python3.14 python3.13 python3.12; do
         minor=$("$candidate" -c "import sys; print(sys.version_info.minor)")
         if [ "$major" -ge 3 ] && [ "$minor" -ge 12 ]; then
             PYTHON="$candidate"
-            echo "✓ 找到 Python $ver：$(command -v "$candidate")"
+            echo "✓ 找到 Python ${ver}：$(command -v "$candidate")"
             break
         fi
     fi

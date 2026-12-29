@@ -2,6 +2,17 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.6.3 — 2026-12-29
+
+### Fixed
+
+- **macOS `install.sh` 的 bash 3.2 兼容性 bug**：`echo "✓ 找到 Python $ver：..."` 中未加花括号的 `$ver` 紧跟全角冒号，macOS 自带 bash 3.2.57 会把全角字符当成变量名的一部分，在 `set -u` 下触发 `unbound variable` 退出。改为 `${ver}`，并用 Git Bash `bash -n` 验证语法；这也是所有 macOS 版本的 `install.sh` 的同一个问题。
+- 增加版本 0.6.3；无其他行为改动。
+
+### Notes
+
+- 这是 v0.6.0 引入 macOS `install.sh` 时就存在的脚本 bug，不是 v0.6.2 才新增；v0.6.2 的完整打包仍然有效，但如果要使用 macOS 安装器请直接用 v0.6.3。
+
 ## 0.6.2 — 2026-12-29
 
 ### Fixed
@@ -149,13 +160,13 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.6.2）
+## 升级指南（0.2.2 及更早 → 0.6.3）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.6.2；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.6.3；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.6.2.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.6.2`，不要复用旧安装包。
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.6.3.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.6.3`，不要复用旧安装包。
 4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
    - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`、`lexi_admin.py`（0.5.x 新增）
@@ -176,8 +187,8 @@ xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.6.2`，重启即可（0.5.0 起更新入口移到“设置”）。
-- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.6.2`，重启即可。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.6.3`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.6.3`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 
