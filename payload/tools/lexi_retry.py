@@ -83,6 +83,8 @@ def build_repair_prompt(
     lint_text: str = "",
     pending_new: int = 0,
     pending_modified: int = 0,
+    extra_note: str = "",
+    scope_label: str = "所有新增/变更来源",
 ) -> str:
     """在上次校验失败的产物已回滚后，把具体错误作为第二次尝试的反馈。"""
     details = (lint_text or "").strip()
@@ -99,13 +101,15 @@ def build_repair_prompt(
         lines.append(
             f"上次未处理并标记的来源：新增 {pending_new} 个，变更 {pending_modified} 个。"
         )
+    if extra_note.strip():
+        lines.append(extra_note.strip())
     if details:
         lines.append("上次 lint 报错（请逐项修复，然后必须重新运行 lint 再标记来源）：")
         lines.append(details)
     lines.extend(
         [
             "请特别注意：每条事实陈述有来源脚注、每个页面有合法 frontmatter 和至少一个视觉元素、"
-            "内部双链可解析、不要编造来源。只在 lint 没有 error 且所有新增/变更来源都已处理并标记后才结束。",
+            f"内部双链可解析、不要编造来源。只在 lint 没有 error 且{scope_label}都已处理并标记后才结束。",
             "[自动重试反馈结束]",
         ]
     )

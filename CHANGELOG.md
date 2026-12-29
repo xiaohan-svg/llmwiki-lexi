@@ -2,6 +2,20 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.6.2 — 2026-12-29
+
+### Fixed
+
+- 补回 macOS 整合时遗漏的 `lexi_retry.build_repair_prompt` 参数（`extra_note`、`scope_label`）：v0.6.1 在校验失败走自动修复重试时会抛 `TypeError`。批次修复反馈测试一并补回。
+- `payload/requirements.txt` 补回 `pymupdf`、`python-docx`、`openpyxl`、`python-pptx`、`rapidocr_onnxruntime`：Windows 全新安装（bootstrap pip install）此前只会装 UI 依赖，导致 PDF/Office/OCR 全部降级。
+- 补回 `lexi_graph.cleanup_maps`（知识地图保留最近 30 份）；补回运行页的“批次 i / n”显示、`sources/` 保护相关的 `.gitignore` 条目，以及 `prompts/整理DSH对话.md` 中不在任务内再次 export 的修正。
+- 补回 `tests/test_batches.py`、`tests/test_source_guard.py`、`tests/test_sources.py`，测试数 71 → 82。
+
+### Notes
+
+- 这是把另一对话的 macOS 提交与之前本地 v0.6 批次合到一起时漏带的文件补齐；不需要重新做 macOS 适配本身。
+- 仍需要在真实 Mac 上做一次端到端验收；当前 Windows CI 通过，但不能替代真机运行。
+
 ## 0.6.1 — 2026-12-29
 
 ### Fixed
@@ -135,13 +149,13 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.6.1）
+## 升级指南（0.2.2 及更早 → 0.6.2）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.6.1；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.6.2；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.6.1.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.6.1`，不要复用旧安装包。
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.6.2.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.6.2`，不要复用旧安装包。
 4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
    - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`、`lexi_admin.py`（0.5.x 新增）
@@ -162,8 +176,8 @@ xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.6.1`，重启即可（0.5.0 起更新入口移到“设置”）。
-- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.6.1`，重启即可。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.6.2`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.6.2`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

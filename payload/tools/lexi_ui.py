@@ -541,7 +541,12 @@ class LexiWindow(LexiApp):
         )
         attempt = int(snap.get("attempt") or 1)
         max_attempts = int(snap.get("max_attempts") or 3)
-        self.running_attempt_label.configure(text=f"尝试：第 {attempt} / 最多 {max_attempts} 次")
+        attempt_text = f"尝试：第 {attempt} / 最多 {max_attempts} 次"
+        batch_total = int(snap.get("batch_total") or 0)
+        if batch_total > 1:
+            batch_index = int(snap.get("batch_index") or 1)
+            attempt_text += f" · 批次 {batch_index} / {batch_total}"
+        self.running_attempt_label.configure(text=attempt_text)
         bits: list[str] = []
         if snap.get("steps"):
             bits.append(f"{int(snap['steps'])} 轮")

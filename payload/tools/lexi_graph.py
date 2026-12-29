@@ -237,3 +237,21 @@ def latest_map_for_job(vault: Path, job_id: str) -> Path | None:
         return None
     path = Path(vault) / ".llmwiki" / "knowledge-maps" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', job_id)}.json"
     return path if path.is_file() else None
+
+
+def cleanup_maps(vault: Path, keep: int = 30) -> list[str]:
+    """只保留最近 keep 个知识地图 JSON；返回被清理的文件名。"""
+    folder = Path(vault) / ".llmwiki" / "knowledge-maps"
+    try:
+        files = [path for path in folder.iterdir() if path.is_file() and path.suffix.lower() == ".json"]
+        files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    removed: list[str] = []
+    for path in files[max(0, int(keep)):]:
+        try:
+            path.unlink()
+            removed.append(path.name)
+        except OSError:
+            continue
+    return removed

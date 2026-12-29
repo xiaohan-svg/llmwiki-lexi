@@ -16,6 +16,9 @@
 .llmwiki/lexi_config.json
 .llmwiki/lexi_models.json
 .llmwiki/knowledge-maps/
+.llmwiki/extracted/
+.llmwiki/quarantine/
+.llmwiki/lexi_batch_progress.json
 
 # Python
 __pycache__/
