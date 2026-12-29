@@ -10,12 +10,14 @@ Windows 的 runas 动词；它不修改文件、不读取任何凭据。
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 SW_SHOWNORMAL = 1
+CONFIG_RELATIVE = Path(".llmwiki") / "lexi_config.json"
 
 
 def is_admin() -> bool:
@@ -62,14 +64,19 @@ def build_elevation_command(
     return str(executable), arguments, working_dir
 
 
-def request_elevation(script_path: Path | None = None) -> tuple[bool, str]:
+def request_elevation(
+    script_path: Path | None = None,
+    extra_args: list[str] | None = None,
+) -> tuple[bool, str]:
     """弹出 Windows UAC，重新以管理员权限启动 Lexi。
 
     返回 (是否已启动新进程, 错误提示)。用户取消/策略禁止时不会抛出异常。
     """
     if os.name != "nt":
         return False, "当前系统不是 Windows，无需申请管理员权限。"
-    executable, arguments, working_dir = build_elevation_command(script_path=script_path)
+    executable, arguments, working_dir = build_elevation_command(
+        script_path=script_path, extra_args=extra_args
+    )
     try:
         result = int(
             ctypes.windll.shell32.ShellExecuteW(
@@ -92,12 +99,43 @@ def request_elevation(script_path: Path | None = None) -> tuple[bool, str]:
     return False, f"没有取得管理员权限（Windows 返回码 {result}）。"
 
 
+def load_admin_preference(vault: Path) -> bool:
+    """读取“以后启动直接请求 Windows UAC”的偏好；配置损坏时当作未设置。"""
+    try:
+        data = json.loads((Path(vault) / CONFIG_RELATIVE).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(data, dict) and data.get("admin_auto_elevate") is True
+
+
+def save_admin_preference(vault: Path, enabled: bool) -> None:
+    """保存/清除管理员自动提权偏好；保留 lexi_config.json 中其他字段。"""
+    path = Path(vault) / CONFIG_RELATIVE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if enabled:
+        data["admin_auto_elevate"] = True
+    else:
+        data.pop("admin_auto_elevate", None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".admin.tmp")
+    temporary.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(temporary, path)
+
+
 def request_text() -> str:
     return (
         "Lexi 需要以管理员身份运行，才能读取 DSH 保存的 API Key / 登录凭据。"
         "普通权限下整理时可能报 AUTH: Authentication Fails 或 API key invalid。\n\n"
         "以管理员身份重启不会更改你的模型选择、知识库或个人文件。"
-        "Windows 会弹出用户账户控制（UAC），请选择“是”。"
+        "Windows 会弹出用户账户控制（UAC），请选择“是”。\n\n"
+        "点“以管理员身份重启”后会记住：以后启动直接请求 Windows UAC，不再弹出这个中间窗口。"
     )
 
 

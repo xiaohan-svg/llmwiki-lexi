@@ -32,7 +32,7 @@ DEFAULT_PAYLOAD = PACKAGE_DIR / "payload"
 DEFAULT_PROFILE = "llmwiki"
 DSH_PLUGIN = "dsh-obsidian"
 DSH_PLUGIN_SPEC = f"{DSH_PLUGIN}@1.0.0"
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 DEFAULT_MODEL_CONFIG = {
     "provider": "deepseek-account",
     "model": "deepseek-flash",

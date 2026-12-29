@@ -29,7 +29,7 @@
 - `.llmwiki/lexi_last_run.json`：Lexi 窗口使用的最近一次整理结果和详情；由按钮程序自动写入，不要手改。
 - `.llmwiki/job-backups/`：Lexi 整理任务开始前的 `wiki/` 与台账快照；失败、取消或超时后由 Lexi 自动回滚。
 - `.llmwiki/lexi_job.json`、`.llmwiki/job_history.jsonl`：Lexi 任务当前状态和最近 30 次摘要；由 Lexi 自动维护，不是知识来源。
-- `.llmwiki/lexi_config.json`：Lexi 的 DSH profile 名与整理模型选择（provider/model/思考档位/显示名，不含凭据）；由界面保存，不要手改。
+- `.llmwiki/lexi_config.json`：Lexi 的 DSH profile 名、整理模型选择（provider/model/思考档位/显示名）与管理员自动提权偏好 `admin_auto_elevate`；不含凭据，由界面保存，不要手改。
 - `.llmwiki/lexi_models.json`：最近一次从 DSH 检测到的可用模型目录缓存；不是知识来源。
 - `.llmwiki/knowledge-maps/`：每次成功整理的“本次知识地图”JSON（页面与双链的前后差异）。
 - `tools/llmwiki.py`：本地维护工具，提供 `scan`、`mark`、`lint`。

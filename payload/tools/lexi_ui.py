@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import queue
 import os
+import sys
 import threading
 import time
 import tkinter as tk
@@ -92,6 +93,7 @@ class LexiWindow(LexiApp):
         self._admin_dialog: ctk.CTkToplevel | None = None
         self._admin_prompted = False
         self._is_admin = lexi_admin.is_admin()
+        self._elevation_attempt = "--lexi-elevation-attempt" in sys.argv[1:]
         super().__init__(root)
 
     # ------------------------------------------------------------------
@@ -1145,6 +1147,26 @@ class LexiWindow(LexiApp):
             color=TEXT,
         )
         self.admin_request_button.pack(side="right")
+        self._admin_auto_var = tk.BooleanVar(
+            value=lexi_admin.load_admin_preference(VAULT)
+        )
+        self.admin_auto_check = ctk.CTkCheckBox(
+            outer,
+            text="以后启动自动申请管理员权限（直接弹 Windows UAC）",
+            variable=self._admin_auto_var,
+            command=self._on_admin_auto_toggle,
+            font=ctk.CTkFont(family=FONT_UI, size=10),
+            text_color=MUTED,
+            fg_color=WHITE,
+            hover_color=WHITE_HOVER,
+            border_color=BORDER,
+            checkmark_color="#111113",
+            corner_radius=4,
+            checkbox_width=17,
+            checkbox_height=17,
+            border_width=1,
+        )
+        self.admin_auto_check.pack(anchor="w", pady=(5, 0))
         self._refresh_admin_ui()
 
         block = ctk.CTkFrame(outer, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER)
@@ -1204,6 +1226,8 @@ class LexiWindow(LexiApp):
         if not hasattr(self, "admin_status_label"):
             return
         try:
+            if hasattr(self, "_admin_auto_var"):
+                self._admin_auto_var.set(lexi_admin.load_admin_preference(VAULT))
             if self._is_admin:
                 self.admin_status_label.configure(text="运行权限：管理员")
                 self.admin_request_button.configure(text="已具备管理员权限", state="disabled")
@@ -1214,13 +1238,61 @@ class LexiWindow(LexiApp):
             pass
 
     def _maybe_prompt_admin(self) -> None:
-        """非管理员启动时弹一次申请窗口；环境变量仅供自动化测试跳过 UAC 弹窗。"""
+        """非管理员启动：已记住的偏好直接弹 UAC，否则询问一次。"""
         if self._is_admin or self._admin_prompted:
             return
         if os.environ.get("LEXI_SKIP_ADMIN_PROMPT") == "1":
             return
         self._admin_prompted = True
-        self._show_admin_dialog()
+        if (
+            lexi_admin.load_admin_preference(VAULT)
+            and not self._elevation_attempt
+        ):
+            self._auto_elevate()
+        else:
+            self._show_admin_dialog()
+
+    def _auto_elevate(self) -> None:
+        """上次已选过管理员重启：启动时直接请求 Windows UAC，不再弹中间窗口。"""
+        ok, message = lexi_admin.request_elevation(
+            extra_args=["--lexi-elevation-attempt"]
+        )
+        if ok:
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+            return
+        # 用户拒绝/取消 UAC 或策略禁止：保留普通权限继续用，给出可操作提示。
+        try:
+            self.home_hint.configure(
+                text=(message + " 可在 设置 → 运行权限 重试或关闭自动申请。")[:180],
+                text_color=ERROR,
+            )
+        except Exception:
+            pass
+
+    def _on_admin_auto_toggle(self) -> None:
+        try:
+            enabled = bool(self._admin_auto_var.get())
+            lexi_admin.save_admin_preference(VAULT, enabled)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self.admin_status_label.configure(
+                    text=f"无法保存管理员偏好：{exc}", text_color=ERROR
+                )
+            except Exception:
+                pass
+            return
+        if enabled:
+            text = "已记住：以后启动直接请求 Windows UAC，不再弹这个中间窗口。请点“以管理员身份重启”完成本次。"
+        else:
+            text = "已关闭自动申请；以后启动仍会先询问管理员权限。"
+        try:
+            if self._admin_dialog is not None and self._admin_dialog.winfo_exists():
+                self._admin_status_label.configure(text=text, text_color=MUTED)
+        except Exception:
+            pass
 
     def _on_admin_request_click(self) -> None:
         if self._is_admin:
@@ -1319,8 +1391,14 @@ class LexiWindow(LexiApp):
             self.root.update_idletasks()
         except Exception:
             pass
-        ok, message = lexi_admin.request_elevation()
+        ok, message = lexi_admin.request_elevation(
+            extra_args=["--lexi-elevation-attempt"]
+        )
         if ok:
+            try:
+                lexi_admin.save_admin_preference(VAULT, True)
+            except OSError:
+                pass
             self._close_admin_dialog()
             try:
                 self.root.destroy()

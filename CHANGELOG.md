@@ -2,6 +2,20 @@
 
 本文件记录 LLM Wiki + Lexi 的重要变化。日期使用 `YYYY-MM-DD`。
 
+## 0.5.3 — 2026-12-29
+
+### Added
+
+- **记住管理员权限选择**：第一次在弹窗点 `以管理员身份重启` 并成功启动后，把 `admin_auto_elevate: true` 写入 `.llmwiki/lexi_config.json`；以后每次以普通权限启动时，直接请求 Windows UAC，不再弹出 Lexi 的中间选择窗口。
+- 设置 → `运行权限` 新增复选框“以后启动自动申请管理员权限（直接弹 Windows UAC）”，可随时关闭；模型选择保持不动。
+- 自动提权启动会带上 `--lexi-elevation-attempt` 标记，避免在异常的非管理员子进程中反复自动重启；如果用户在 UAC 取消，会继续以普通权限运行并给出提示，设置页仍可手动申请。
+
+### Notes
+
+- Windows 每次启动仍需在 UAC 里点“是”（除非系统已通过其他方式允许该程序提权），这是 Windows 的安全限制；Lexi 不再额外让人选一次。
+- 0.5.2 及更早版本没有保存管理员偏好；升级到 0.5.3 后第一次点一次“以管理员身份重启”，以后才会自动走 UAC。
+- 整理模型原来就已经是选一次永久记住，不受本改动影响。
+
 ## 0.5.2 — 2026-12-27
 
 ### Added
@@ -80,13 +94,13 @@
 
 - 回滚只覆盖 `wiki/` 与三个状态文件；不会动 `sources/`、`.obsidian/`、`tools/`、`prompts/`、`templates/` 和 `AGENTS.md`。
 
-## 升级指南（0.2.2 及更早 → 0.5.2）
+## 升级指南（0.2.2 及更早 → 0.5.3）
 
-**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.2；之后就能在 Lexi 内自更新。**
+**0.3.0 才加入 `检查更新` 按钮。0.2.2 及更早的库没有这个按钮，需要手动更新一次到 0.5.3；之后就能在 Lexi 内自更新。**
 
 1. 完全关闭 Lexi（包括“整理详情”窗口）。
-2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.2.zip`，解压到一个新文件夹。
-3. 确认解压目录里的 `VERSION` 文件是 `0.5.2`，不要复用旧安装包。
+2. 打开 [Releases](https://github.com/xiaohan-svg/llmwiki-lexi/releases/latest)，下载 `llmwiki-mvp-0.5.3.zip`，解压到一个新文件夹。
+3. 确认解压目录里的 `VERSION` 文件是 `0.5.3`，不要复用旧安装包。
 4. 把解压目录 `payload\tools\` 下的**全部文件**复制到现有库的 `tools\`，选择“替换目标中的文件”。核心运行文件有：
    - `dsh_wiki_button.py`
    - `lexi_ui.py`、`lexi_models.py`、`lexi_retry.py`、`lexi_graph.py`、`lexi_admin.py`（0.5.x 新增）
@@ -107,8 +121,8 @@ xcopy /E /I /Y "<解压目录>\payload\tools" "C:\Users\chily\Documents\LLMWiki\
 - 不需要重建 Obsidian 库、重新登录 DSH 或重新配置模型。
 - 不要修改或删除 `sources\`、`wiki\`、`.obsidian\`，也不需要手动处理 `.llmwiki\dsh_headless_compat.yml`。
 - 如果覆盖时提示文件正在使用，先彻底退出 Lexi；仍然占用时，在任务管理器里结束命令行包含 `dsh_wiki_button.py` 的那个 `pythonw` 进程后再重试。
-- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.2`，重启即可（0.5.0 起更新入口移到“设置”）。
-- **0.5.0–0.5.1 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.5.2`，重启即可。
+- **0.3.0–0.4.1 用户不需要手动覆盖**：在 Lexi 右下角点 `检查更新`，再点 `更新到 v0.5.3`，重启即可（0.5.0 起更新入口移到“设置”）。
+- **0.5.0–0.5.2 用户**：打开 Lexi 的 `设置 → 自更新 → 检查更新`，再点 `更新到 v0.5.3`，重启即可。
 
 ## 0.3.1 — 2026-12-26
 

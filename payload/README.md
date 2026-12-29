@@ -129,6 +129,8 @@
 
 Lexi 0.5.2 起，以普通权限启动会弹出“需要管理员权限”窗口；点 `以管理员身份重启` 并确认 Windows UAC。设置页 → `运行权限` 也会显示当前权限并可再次申请。选择“暂不”则继续以普通权限运行；如果之后因凭据认证失败结束，结果页上方会再弹出该申请窗口。管理员重启不会改变模型选择或知识库。
 
+Lexi 0.5.3 起会**记住管理员选择**：第一次成功点 `以管理员身份重启` 后，以后每次普通权限启动会直接请求 Windows UAC，不再弹 Lexi 的中间窗口（Windows 仍要求每次 UAC 点“是”）。设置页的“以后启动自动申请管理员权限（直接弹 Windows UAC）”复选框可随时关闭/重新开启；`admin_auto_elevate` 存在 `.llmwiki/lexi_config.json`，不影响模型选择。
+
 ### 自更新
 
 Lexi 0.5.0 起，打开右下角 `设置` → `自更新` → `检查更新`。发现新版本后按钮会变成 `更新到 vX.Y.Z`，再点一次才会下载安装。它会校验 GitHub Release 的 SHA-256，备份旧 `tools/` 到 `.llmwiki/update-backups/`，只更新 `tools/` 里的运行代码和资源，然后提示重启 Lexi。更新不会修改 `sources/`、`wiki/`、`.obsidian/`、`prompts/`、`templates/`、`AGENTS.md` 或个人状态。

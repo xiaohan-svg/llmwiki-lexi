@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.3"
 REPOSITORY = "xiaohan-svg/llmwiki-lexi"
 RELEASES_API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{REPOSITORY}/releases"

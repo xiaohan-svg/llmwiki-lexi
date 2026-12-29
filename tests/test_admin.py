@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -52,6 +54,38 @@ class AdminTests(unittest.TestCase):
         )
         self.assertTrue(lexi_admin.looks_like_auth_failure("HTTP 401 invalid_api_key"))
         self.assertFalse(lexi_admin.looks_like_auth_failure("lint error missing-frontmatter"))
+
+    def test_admin_preference_persists_without_losing_model_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary)
+            (vault / ".llmwiki").mkdir()
+            config = vault / ".llmwiki" / "lexi_config.json"
+            config.write_text(
+                json.dumps(
+                    {"model_selection": {"provider": "deepseek-account", "model": "deepseek-flash"}},
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse(lexi_admin.load_admin_preference(vault))
+            lexi_admin.save_admin_preference(vault, True)
+            self.assertTrue(lexi_admin.load_admin_preference(vault))
+            data = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(data["model_selection"]["provider"], "deepseek-account")
+            self.assertTrue(data["admin_auto_elevate"])
+            lexi_admin.save_admin_preference(vault, False)
+            self.assertFalse(lexi_admin.load_admin_preference(vault))
+            self.assertNotIn("admin_auto_elevate", json.loads(config.read_text(encoding="utf-8")))
+            self.assertIn("model_selection", json.loads(config.read_text(encoding="utf-8")))
+
+    def test_elevation_marker_is_forwarded(self) -> None:
+        fake = ROOT / "payload" / "tools" / "dsh_wiki_button.py"
+        _, arguments, _ = lexi_admin.build_elevation_command(
+            script_path=fake,
+            python_executable=Path(sys.executable),
+            extra_args=["--lexi-elevation-attempt"],
+        )
+        self.assertIn("--lexi-elevation-attempt", arguments)
 
 
 if __name__ == "__main__":
